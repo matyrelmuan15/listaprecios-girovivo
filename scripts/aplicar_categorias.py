@@ -17,6 +17,9 @@ USO (desde scripts/)
     --hoja NOMBRE    -> solo esa pestaña/hoja (repetible; por defecto, todas
                         las pestañas por hoja de la planilla)
     --archivo RUTA   -> procesa otro libro (por ejemplo, una copia de prueba)
+    --ignorar-aplicar -> aplica TODAS las filas de la planilla sin mirar la
+                        columna Aplicar (SI o NO). Una CategoriaPropuesta vacía
+                        aborta sin escribir.
 
 Planilla de revisión
   - Una pestaña por hoja de destino, con encabezados (buscados por nombre):
@@ -194,7 +197,7 @@ def leer_resumen(wb_rev):
     return equivalencias, contradicciones, None
 
 
-def leer_revision(ruta, hojas_libro, solo_hojas):
+def leer_revision(ruta, hojas_libro, solo_hojas, ignorar_aplicar=False):
     """Devuelve (filas por hoja, equivalencias, contradicciones, avisos, errores)."""
     wb_rev = openpyxl.load_workbook(ruta, read_only=False)
     equivalencias, contradicciones, motivo_resumen = leer_resumen(wb_rev)
@@ -224,14 +227,15 @@ def leer_revision(ruta, hojas_libro, solo_hojas):
                 errores.append(f"{ws.title} fila {r} de la planilla: Hoja = '{v['Hoja']}' "
                                f"(se esperaba '{hoja}')")
                 continue
-            aplicar = clave(v["Aplicar"])
+            aplicar = "si" if ignorar_aplicar else clave(v["Aplicar"])
             if aplicar not in ("si", "no"):
                 errores.append(f"{ws.title} fila {r} de la planilla: Aplicar = "
                                f"'{v['Aplicar']}' (solo SI o NO)")
                 continue
             propuesta = texto(v["CategoriaPropuesta"])
             if aplicar == "si" and propuesta is None:
-                errores.append(f"{ws.title} fila {r} de la planilla: Aplicar = SI con "
+                errores.append(f"{ws.title} fila {r} de la planilla: "
+                               f"{'(--ignorar-aplicar)' if ignorar_aplicar else 'Aplicar = SI'} con "
                                f"CategoriaPropuesta vacía")
                 continue
             final = propuesta
@@ -486,7 +490,7 @@ def mostrar(v):
     return "(vacío)" if es_vacio(v) else str(v)
 
 
-def procesar(archivo, ruta_rev, execute, solo_hojas=()):
+def procesar(archivo, ruta_rev, execute, solo_hojas=(), ignorar_aplicar=False):
     archivo, ruta_rev = Path(archivo), Path(ruta_rev)
     for ruta, que in ((archivo, "el libro"), (ruta_rev, "la planilla de revisión")):
         if not ruta.exists():
@@ -501,11 +505,14 @@ def procesar(archivo, ruta_rev, execute, solo_hojas=()):
     modo = "EJECUCIÓN" if execute else "DRY-RUN (no se modifica el archivo real)"
     print(f"\n=== Aplicar categorías | Modo: {modo} ===")
     print(f"Libro:    {archivo}")
-    print(f"Revisión: {ruta_rev}\n")
+    print(f"Revisión: {ruta_rev}")
+    if ignorar_aplicar:
+        print("Opción --ignorar-aplicar: se aplican todas las filas, sin mirar la columna Aplicar.")
+    print()
 
     # ---------------- Fase 1: inspección ----------------
     por_hoja, contradicciones, avisos, errores, ignoradas = leer_revision(
-        ruta_rev, hojas_libro, solo)
+        ruta_rev, hojas_libro, solo, ignorar_aplicar)
     print("--- Fase 1: Inspección ---")
     print(f"  Pestañas por hoja: {', '.join(por_hoja) or '(ninguna)'}")
     print(f"  Pestañas informativas (no se aplican): {', '.join(ignoradas) or '(ninguna)'}")
@@ -675,9 +682,11 @@ def main():
     ap.add_argument("--archivo", type=Path, default=ARCHIVO_PATH,
                     help="libro a procesar (por defecto, el archivo real)")
     ap.add_argument("--execute", action="store_true", help="aplica los cambios reales")
+    ap.add_argument("--ignorar-aplicar", action="store_true",
+                    help="aplica todas las filas de la planilla sin mirar la columna Aplicar")
     args = ap.parse_args()
     try:
-        procesar(args.archivo, args.revision, args.execute, args.hoja)
+        procesar(args.archivo, args.revision, args.execute, args.hoja, args.ignorar_aplicar)
     except (tx.Abortar, registro.RegistroError) as e:
         sys.exit(f"\nABORTADO: {e}")
 
