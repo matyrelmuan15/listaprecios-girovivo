@@ -48,6 +48,8 @@ Este archivo aplica a **todos los proveedores** y a **ambos tipos de prompt** (a
 - Se agrega en la primera columna libre al final y el mismo script amplía la tabla de la hoja para incluirla. Si ya está dentro y completa, no cambia nada. Fila de producto = `CodigoDux` no vacío.
 - Registro: encabezado nuevo → `Estructura`; cada valor → `Categoria` (una fila por celda); cada tabla ampliada → `Estructura`. Conteo: filas de registro = celdas modificadas + tablas ampliadas.
 - Aplicada el 23/11/2026 a las 11 hojas de destino (columna K, dentro de cada tabla): las 5 de bicicletas con `Bicicletas` y cada una de las otras 6 con su propio nombre (`--hoja "<Hoja>" --valor "<Hoja>"`). Para tomar una sola hoja usar `--hoja` (nombre exacto), no `--filtro` (coincidencia parcial).
+- **Categorías específicas (01/12/2026):** las 6 hojas que no son de bicicletas (Computadoras, Cuadros, Repuestos, Nutricional, Accesorios e Indumentaria) ya tienen categorías específicas por producto (85 distintas, por ejemplo `Cámaras`, `Asientos`, `Calzas`), aplicadas con `scripts/aplicar_categorias.py` desde `revision_categorias.xlsx`: 1.034 celdas (Repuestos 366, Accesorios 463, Indumentaria 205; las otras 3 hojas ya estaban como en la planilla). Quedaron sin cambiar las 45 filas con `Aplicar=NO` y el producto repetido `10999BK` de Repuestos (filas 227 y 316, iguales en código y nombre).
+- Flujo para nuevas categorías: `scripts/proponer_categorias.py <libro.xlsx> <salida.xlsx>` arma la planilla de revisión (solo lectura del libro); el usuario la corrige; `scripts/aplicar_categorias.py` (dry-run por defecto, `--execute` para escribir; `--revision`, `--hoja`, `--archivo`) aplica solo `Aplicar=SI`. Identifica cada producto por Hoja + CodigoDux + NombreProducto (si cambió de fila usa la nueva; si no lo encuentra o hay más de uno, no escribe y lo informa). Si la planilla tiene una pestaña `Resumen` con `CategoriaFinal`, la usa como equivalencia y aborta ante contradicciones. Escribe solo el XML de las hojas con cambios y de `RegistroCambios` (una fila `Categoria` por celda; conteo = celdas modificadas) y verifica con openpyxl, byte a byte (Marcas incluida) y en Excel.
 
 ## Fórmulas obligatorias
 - `PrecioContado` = `='<Hoja>'!$H6-('<Hoja>'!$H6*15/100)` y `PrecioSinIVA` = `='<Hoja>'!$H6/1.21`, donde la letra sale del encabezado `PrecioConIVA`.
@@ -94,6 +96,8 @@ ListaPreciosGiroVivo/
     ├── actualizado_segun.py    (columna ActualizadoSegun y hoja NoActualizados, compartido)
     ├── crear_columna_actualizado.py (uso único: crea la columna ActualizadoSegun)
     ├── asignar_categoria.py    (crea/completa la columna Categoria en las hojas filtradas y amplía su tabla; registra "Estructura" y "Categoria")
+    ├── proponer_categorias.py  (propone una categoría por producto en las hojas que no son de bicicletas y genera la planilla de revisión; solo lee el libro. Uso: python proponer_categorias.py <libro.xlsx> <salida.xlsx>)
+    ├── aplicar_categorias.py   (aplica en la columna Categoria las filas Aplicar=SI de una planilla de revisión, identificando por Hoja + CodigoDux + NombreProducto; edita solo el XML; registra "Categoria"; dry-run por defecto, --execute para escribir. Aplicado el 01/12/2026 con revision_categorias.xlsx)
     ├── ampliar_tablas.py       (amplía las tablas hasta el último encabezado y quita filtros guardados, editando el XML)
     ├── tablas_xml.py           (ampliación de tablas por XML + verificaciones openpyxl / byte a byte / Excel, compartido)
     ├── formulas.py             (verificación de fórmulas Contado/SinIVA, compartido)
