@@ -1842,6 +1842,11 @@ class InterfazGiroVivo:
                               "abrirlo para usar la versión nueva")
             elif resultado.pendiente_subir:
                 texto += " — hay cambios de esta PC pendientes de subir"
+            if resultado.verificacion:
+                texto += (". " if resultado.trajo_cambios or resultado.pendiente_subir else " — ")
+                texto += resultado.verificacion
+                if resultado.verificacion_nivel == "aviso":
+                    color = COLOR_ALERTA
         elif resultado.estado in ("sin_conexion", "desactivado"):
             texto, color = resultado.mensaje, COLOR_ALERTA
         elif resultado.estado == "conflicto":
@@ -1875,6 +1880,11 @@ class InterfazGiroVivo:
         widget_texto.insert(tk.END, f"[GitHub] {resultado.mensaje}\n", etiqueta)
         if resultado.detalle and resultado.estado not in ("ok", "sin_cambios"):
             widget_texto.insert(tk.END, resultado.detalle.rstrip() + "\n", etiqueta)
+        if resultado.detalle_verificacion:
+            etiqueta_verif = "alerta" if resultado.verificacion_nivel == "aviso" else etiqueta
+            widget_texto.insert(
+                tk.END, resultado.detalle_verificacion.rstrip() + "\n", etiqueta_verif
+            )
         widget_texto.see(tk.END)
 
     def _bajar_antes(self, widget_texto, botones, continuar):
@@ -2006,6 +2016,8 @@ class InterfazGiroVivo:
 
         def tras_subir(bajada, subida):
             texto = f"Bajar: {bajada.mensaje}\n\nSubir: {subida.mensaje}"
+            if subida.detalle_verificacion:
+                texto += f"\n\n{subida.detalle_verificacion}"
             if subida.estado in ("ok", "sin_cambios"):
                 messagebox.showinfo("Sincronización", texto)
             else:
@@ -2016,6 +2028,8 @@ class InterfazGiroVivo:
         def tras_bajar(bajada):
             if bajada.estado not in ("ok", "sin_cambios"):
                 texto = bajada.mensaje + (f"\n\n{bajada.detalle}" if bajada.detalle else "")
+                if bajada.detalle_verificacion:
+                    texto += f"\n\n{bajada.detalle_verificacion}"
                 if bajada.estado in ("conflicto", "error"):
                     messagebox.showerror("Sincronización", texto)
                 else:

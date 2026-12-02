@@ -27,7 +27,9 @@ funcionando aunque git falle.
 """
 
 import datetime
+import hashlib
 import os
+import socket
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -38,6 +40,11 @@ REMOTO = "origin"
 RAMA = "main"
 TIMEOUT_SEGUNDOS = 60
 ANTIGUEDAD_MINIMA_LOCK = 120  # segundos
+
+# Excel principal, relativo a la raíz del proyecto (nunca una ruta absoluta).
+# En disco se arma como RAIZ_PROYECTO / RUTA_EXCEL_RELATIVA; para git se usa
+# la misma ruta con barras "/".
+RUTA_EXCEL_RELATIVA = Path("archivo") / "Lista de Precios Giro Vivo 2026.xlsx"
 
 # Solo existe en Windows; en otro sistema vale 0 (sin efecto).
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -74,12 +81,29 @@ class ResultadoSync:
     trajo_cambios: True si bajar_cambios() actualizó archivos de esta PC.
     archivos: archivos que se bajaron o que están en conflicto.
     pendiente_subir: True si bajar_cambios() vio cambios de esta PC sin subir.
-    detalle: salida técnica de git (para el área de salida, si hace falta)."""
+    detalle: salida técnica de git (para el área de salida, si hace falta).
+    verificacion: línea corta con el resultado de las verificaciones
+        posteriores (commits y SHA-256 del Excel), para la línea de estado.
+    verificacion_nivel: "ok" / "pendiente" / "aviso" / "error" ("" si no se
+        verificó nada).
+    detalle_verificacion: PC, hora, commit corto y SHA-256 completos."""
     estado: str
     mensaje: str
     trajo_cambios: bool = False
     archivos: list = field(default_factory=list)
     pendiente_subir: bool = False
+    detalle: str = ""
+    verificacion: str = ""
+    verificacion_nivel: str = ""
+    detalle_verificacion: str = ""
+
+
+@dataclass
+class _Verificacion:
+    """Resultado interno de una verificación posterior.
+    nivel: ok / pendiente / aviso / error."""
+    nivel: str
+    texto: str
     detalle: str = ""
 
 
@@ -100,8 +124,10 @@ class _LockOcupado(Exception):
 # ---------------------------------------------------------------------------
 # Ejecución de git
 # ---------------------------------------------------------------------------
-def _git(raiz, *args, entrada=None):
+def _git(raiz, *args, entrada=None, binario=False):
     """Corre `git <args>` en `raiz` y devuelve el CompletedProcess.
+    Con binario=True la salida (stdout y stderr) llega como bytes, sin
+    ninguna conversión de texto (se usa para leer el Excel con `git show`).
     Lanza _GitNoEncontrado si git no está instalado y _GitTimeout si tarda
     más de TIMEOUT_SEGUNDOS."""
     env = os.environ.copy()
@@ -109,12 +135,12 @@ def _git(raiz, *args, entrada=None):
     env["GCM_INTERACTIVE"] = "never"
     env["LC_ALL"] = "C"  # mensajes de git en inglés, para poder clasificarlos
     opciones = {"input": entrada} if entrada is not None else {"stdin": subprocess.DEVNULL}
+    texto = {} if binario else {"text": True, "encoding": "utf-8", "errors": "replace"}
     try:
         return subprocess.run(
             ["git", "-c", "core.quotepath=false", *args],
-            cwd=str(raiz), capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=TIMEOUT_SEGUNDOS, env=env,
-            creationflags=CREATE_NO_WINDOW, **opciones,
+            cwd=str(raiz), capture_output=True, timeout=TIMEOUT_SEGUNDOS, env=env,
+            creationflags=CREATE_NO_WINDOW, **texto, **opciones,
         )
     except FileNotFoundError as e:
         raise _GitNoEncontrado() from e
@@ -278,6 +304,170 @@ def mensaje_commit(operacion, detalle=""):
 
 
 # ---------------------------------------------------------------------------
+# Verificaciones posteriores (solo lectura)
+# ---------------------------------------------------------------------------
+def _commit_corto(raiz):
+    salida = _git(raiz, "rev-parse", "--short", "HEAD")
+    return salida.stdout.strip() if salida.returncode == 0 and salida.stdout.strip() else "desconocido"
+
+
+def _verificar_commits(raiz, accion):
+    """Compara HEAD con origin/main (git rev-parse). Se usa después de un
+    pull --ff-only o de un push, cuando los dos tienen que ser iguales.
+    `accion`: 'bajar los cambios' / 'subir los cambios' (para el mensaje)."""
+    head = _git(raiz, "rev-parse", "HEAD")
+    remoto = _git(raiz, "rev-parse", f"{REMOTO}/{RAMA}")
+    if head.returncode != 0 or remoto.returncode != 0:
+        return _Verificacion(
+            "error",
+            f"Se terminó de {accion}, pero no se pudo comprobar que esta PC haya quedado "
+            "en la misma versión que GitHub.",
+            detalle=(head.stderr + remoto.stderr).strip(),
+        )
+    sha_head, sha_remoto = head.stdout.strip(), remoto.stdout.strip()
+    if sha_head != sha_remoto:
+        return _Verificacion(
+            "error",
+            f"Se terminó de {accion}, pero esta PC y GitHub no quedaron en la misma versión "
+            f"(esta PC: {sha_head[:7]}, GitHub: {sha_remoto[:7]}). No sigas trabajando "
+            "hasta revisarlo.",
+            detalle=f"HEAD = {sha_head}\n{REMOTO}/{RAMA} = {sha_remoto}",
+        )
+    return _Verificacion(
+        "ok", "", detalle=f"Commits: HEAD y {REMOTO}/{RAMA} coinciden ({sha_head[:7]}).",
+    )
+
+
+def _sha256_disco(ruta):
+    """SHA-256 del archivo en disco, leyendo bytes en bloques."""
+    sha = hashlib.sha256()
+    with open(ruta, "rb") as f:
+        for bloque in iter(lambda: f.read(1024 * 1024), b""):
+            sha.update(bloque)
+    return sha.hexdigest()
+
+
+def _sha256_head(raiz):
+    """SHA-256 del Excel tal como está guardado en HEAD (git show, salida
+    binaria sin conversiones). None si el archivo no está en HEAD."""
+    salida = _git(raiz, "show", f"HEAD:{RUTA_EXCEL_RELATIVA.as_posix()}", binario=True)
+    if salida.returncode != 0:
+        return None
+    return hashlib.sha256(salida.stdout).hexdigest()
+
+
+def _verificar_excel(raiz):
+    """Compara el SHA-256 del Excel en disco con el del Excel en HEAD.
+    - Iguales: ok.
+    - Distintos y git lo ve modificado: pendiente (cambios de esta PC sin
+      subir; no es un error).
+    - Distintos y git NO lo ve modificado (PC limpia): error, el archivo fue
+      alterado.
+    - No se puede leer o no está en HEAD: aviso ("no se pudo verificar")."""
+    ruta = Path(raiz) / RUTA_EXCEL_RELATIVA
+    ruta_git = RUTA_EXCEL_RELATIVA.as_posix()
+    try:
+        disco = _sha256_disco(ruta)
+    except FileNotFoundError:
+        return _Verificacion(
+            "aviso", f"No se pudo verificar el Excel: no se encontró {ruta_git}.",
+        )
+    except OSError as e:
+        return _Verificacion(
+            "aviso",
+            "No se pudo verificar el Excel: no se pudo leer el archivo "
+            f"(¿está abierto en Excel?). {e}",
+        )
+
+    en_head = _sha256_head(raiz)
+    if en_head is None:
+        return _Verificacion(
+            "aviso",
+            "No se pudo verificar el Excel: todavía no está guardado en el repositorio.",
+            detalle=f"SHA-256 en disco: {disco}",
+        )
+
+    sha_detalle = f"SHA-256 en disco:        {disco}\nSHA-256 en repositorio: {en_head}"
+    if disco == en_head:
+        return _Verificacion(
+            "ok", f"Verificado: Excel idéntico al repositorio (SHA-256 {disco[:8]}…)",
+            detalle=sha_detalle,
+        )
+
+    estado = _git(raiz, "status", "--porcelain", "--", ruta_git)
+    if estado.returncode != 0:
+        return _Verificacion(
+            "aviso",
+            "No se pudo verificar el Excel: git no pudo informar si tiene cambios propios.",
+            detalle=sha_detalle + "\n" + estado.stderr.strip(),
+        )
+    if estado.stdout.strip():
+        return _Verificacion(
+            "pendiente", "Excel con cambios de esta PC pendientes de subir",
+            detalle=sha_detalle,
+        )
+    return _Verificacion(
+        "error",
+        "El Excel que está en esta PC no es igual al guardado en el repositorio, y git no "
+        "registra que lo hayas modificado: el archivo fue alterado. No apliques cambios "
+        "hasta revisarlo.",
+        detalle=sha_detalle,
+    )
+
+
+def _con_verificacion(resultado, raiz, verif_commits=None):
+    """Completa un ResultadoSync 'ok' / 'sin_cambios' con las verificaciones
+    posteriores. `verif_commits` es el resultado de _verificar_commits() si
+    en esta operación hubo un pull o un push. Si una verificación da error,
+    el resultado pasa a estado 'error' (con el aviso en lenguaje simple)."""
+    if verif_commits is not None and verif_commits.nivel == "error":
+        verif_excel = None  # si los commits no coinciden, el resto no es confiable
+    else:
+        try:
+            verif_excel = _verificar_excel(raiz)
+        except (_GitNoEncontrado, _GitTimeout):
+            raise
+        except Exception as e:  # la verificación nunca debe romper la sincronización
+            verif_excel = _Verificacion("aviso", f"No se pudo verificar el Excel: {e}")
+
+    partes = [
+        "Verificación de la sincronización — "
+        f"PC {socket.gethostname()}, "
+        f"{datetime.datetime.now().strftime('%d/%m/%Y %H:%M:%S')}, "
+        f"commit {_commit_corto(raiz)}"
+    ]
+    for verif in (verif_commits, verif_excel):
+        if verif is None:
+            continue
+        if verif.texto:
+            partes.append(("ERROR: " if verif.nivel == "error" else "") + verif.texto)
+        if verif.detalle:
+            partes.append(verif.detalle)
+    detalle_verificacion = "\n".join(partes)
+
+    for verif in (verif_commits, verif_excel):
+        if verif is not None and verif.nivel == "error":
+            mensaje = verif.texto
+            if verif is verif_excel and resultado.estado == "ok" and not resultado.trajo_cambios:
+                # Ya se subió algo: el aviso tiene que decir que eso sí se hizo.
+                mensaje = f"{resultado.mensaje} Pero falló la verificación: {verif.texto}"
+            return ResultadoSync(
+                "error", mensaje, trajo_cambios=resultado.trajo_cambios,
+                archivos=resultado.archivos, pendiente_subir=resultado.pendiente_subir,
+                detalle=verif.detalle, verificacion=verif.texto, verificacion_nivel="error",
+                detalle_verificacion=detalle_verificacion,
+            )
+
+    if verif_excel is not None:
+        resultado.verificacion = verif_excel.texto
+        resultado.verificacion_nivel = verif_excel.nivel
+        if verif_excel.nivel == "pendiente":
+            resultado.pendiente_subir = True
+    resultado.detalle_verificacion = detalle_verificacion
+    return resultado
+
+
+# ---------------------------------------------------------------------------
 # Operaciones públicas
 # ---------------------------------------------------------------------------
 def bajar_cambios(raiz=RAIZ_PROYECTO):
@@ -324,7 +514,9 @@ def _bajar_cambios(raiz):
         mensaje = "Sincronizado con GitHub: no hay cambios nuevos para bajar."
         if pendientes:
             mensaje += " Pendiente de subir: " + "; ".join(pendientes) + "."
-        return ResultadoSync("sin_cambios", mensaje, pendiente_subir=bool(pendientes))
+        return _con_verificacion(
+            ResultadoSync("sin_cambios", mensaje, pendiente_subir=bool(pendientes)), raiz
+        )
 
     remotos_archivos = _nombres_diff(raiz, f"HEAD...{REMOTO}/{RAMA}")
     if locales or sin_commitear:
@@ -368,11 +560,15 @@ def _bajar_cambios(raiz):
             )
         return _resultado_falla_remota(pull, "bajar los cambios")
 
-    return ResultadoSync(
-        "ok",
-        f"Se bajaron {remotos} cambio(s) de GitHub: {_lista_corta(remotos_archivos)}.",
-        trajo_cambios=True,
-        archivos=remotos_archivos,
+    return _con_verificacion(
+        ResultadoSync(
+            "ok",
+            f"Se bajaron {remotos} cambio(s) de GitHub: {_lista_corta(remotos_archivos)}.",
+            trajo_cambios=True,
+            archivos=remotos_archivos,
+        ),
+        raiz,
+        _verificar_commits(raiz, "bajar los cambios"),
     )
 
 
@@ -433,7 +629,9 @@ def _subir_cambios(raiz, mensaje):
 
     locales, _ = _contar_diferencias(raiz)
     if locales == 0:
-        return ResultadoSync("sin_cambios", "No había cambios para subir a GitHub.")
+        return _con_verificacion(
+            ResultadoSync("sin_cambios", "No había cambios para subir a GitHub."), raiz
+        )
 
     push = _git(raiz, "push", REMOTO, RAMA)
     if push.returncode != 0:
@@ -458,8 +656,12 @@ def _subir_cambios(raiz, mensaje):
         return resultado
 
     detalle_archivos = f": {_lista_corta(archivos)}" if archivos else ""
-    return ResultadoSync(
-        "ok",
-        f"Se subieron {locales} commit(s) a GitHub{detalle_archivos}.",
-        archivos=archivos,
+    return _con_verificacion(
+        ResultadoSync(
+            "ok",
+            f"Se subieron {locales} commit(s) a GitHub{detalle_archivos}.",
+            archivos=archivos,
+        ),
+        raiz,
+        _verificar_commits(raiz, "subir los cambios"),
     )
