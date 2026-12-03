@@ -71,8 +71,13 @@ No agrupar proveedores por fórmula compartida, aunque hoy coincida el porcentaj
 
 ## Estructura de carpetas
 
-Raíz real y única del proyecto:
-`C:\Users\Maty y Katy\Desktop\ListaPreciosGiroVivo`
+El proyecto es **un solo repositorio que vive en dos PC**, cada una en una ruta distinta:
+- `C:\Trabajo\ListaPreciosGiroVivo`
+- `C:\Users\Maty y Katy\Desktop\ListaPreciosGiroVivo`
+
+El código no usa rutas absolutas del proyecto: la raíz se calcula siempre desde `__file__` (`PROJECT_ROOT` / `RAIZ_PROYECTO`), y el `.bat` y el `.ps1` usan `%~dp0` / `$PSScriptRoot`. **Nunca escribir a mano rutas como `C:\Users\...` o `Desktop\...` en `.py` ni `.bat`.**
+
+Configuración propia de cada PC: `scripts/config_local.json` (no se versiona, está en `.gitignore`). Hoy guarda `carpeta_proveedores`, la carpeta de Google Drive `Proveedores GV`, cuya ruta cambia de una PC a otra. `interfaz.py` la resuelve solo al hacer clic en "Abrir carpeta de proveedores": usa la ruta guardada; si no existe, busca `Proveedores GV` en el perfil del usuario y en las unidades `G:` a `Z:` (`Mi unidad` / `My Drive`); y si no la encuentra, la pide una sola vez con un selector de carpeta y la guarda. Si la guardada deja de existir, avisa y la vuelve a pedir. Es distinto de `scripts/config_interfaz.json`, que guarda las preferencias de pantalla y tampoco se versiona.
 
 ```
 ListaPreciosGiroVivo/
@@ -117,7 +122,10 @@ ListaPreciosGiroVivo/
 ## Sincronización con GitHub
 La interfaz sincroniza el proyecto con `origin/main` (vía `scripts/sincronizar_git.py`) para trabajar en dos PC sin comandos manuales.
 - **Baja** cambios (`git fetch` + `git pull --ff-only`) al abrir el programa, antes de cada vista previa y antes de cada "Confirmar y aplicar". Si en la confirmación llegaron cambios nuevos, se cancela y se exige una nueva vista previa. Si no hay conexión, se pregunta si continuar.
-- **Sube** cambios (`git add -A` + commit + `git push`) solo después de una ejecución real terminada con código 0, y con el botón "Sincronizar ahora". Mensaje: `Auto: <operación> – <detalle> – dd/mm/aaaa HH:MM – PC <COMPUTERNAME>`. También sube commits pendientes de corridas anteriores sin conexión.
+- **Sube** cambios (`git add -A` + commit + `git push`) solo después de una ejecución real terminada con código 0, y con el botón "Sincronizar ahora". Mensaje: `Auto: <operación> – <detalle> – dd/mm/aaaa HH:MM – PC <nombre de la PC>` (el nombre sale de `socket.gethostname()`; `sincronizar_git.py` lo vuelve a leer con la regex `PATRON_PC_EN_COMMIT`, así que si cambia el formato hay que cambiar también esa regex). También sube commits pendientes de corridas anteriores sin conexión.
+- **Estado en pantalla** (`describir_estado()` en `sincronizar_git.py`, dibujado por `interfaz.py` al abrir y tras cada sincronización): dice si esta PC está al día con GitHub, si GitHub tiene cambios más nuevos, si esta PC tiene commits sin subir y/o archivos modificados sin guardar (los nombres van en el cuadro de salida), o si hay conflicto. Los números son commits, no archivos. Reutiliza los conteos ya calculados; lo que falta se completa con lecturas locales de git, nunca con consultas extra a la red.
+- **Confirmación del botón "Sincronizar ahora" (02/12/2026):** antes de subir, la interfaz llama a `listar_pendientes_subida()` (solo lectura: `git status --porcelain -z -uall` y, si hay commits sin subir, `git diff --name-status`) y muestra `DialogoSubida` con la lista de archivos (nuevo / modificado / borrado / renombrado; los primeros 10 y "… y N más"; el Excel va primero). Botones **Subir** y **Cancelar** (por defecto, también con Escape o la X). Si el Excel está entre los archivos agrega la línea "El Excel de esta PC reemplazará al que está en GitHub."; si además parece abierto (archivo `~$` en `archivo\` o no se puede abrir para escritura, `excel_parece_abierto()`) avisa que conviene cerrarlo y guardar, y el botón pasa a "Subir igual". Si se cancela no se hace commit ni push y la línea de estado sigue mostrando lo pendiente. Si no se puede leer qué se subiría (git falla, conflicto sin resolver) no se sube nada. **La subida automática posterior a una ejecución real (`_al_terminar_ejecucion`) no pasa por esta confirmación**: el cambio es intencional; solo lista en el cuadro de salida los archivos subidos. No cambia ningún comando git de la subida (`subir_cambios` sigue igual).
+- Siempre muestra el último cambio de `origin/main` (fecha, hora y PC). La PC sale del mensaje del commit; los commits hechos fuera del programa (VS Code, Claude Code) no la traen y se muestra solo la fecha. Si coincide con la PC actual dice "desde esta PC".
 - **Nunca** `--force`, merge, rebase, stash ni reset automáticos. Si las dos PC tienen cambios distintos, el estado es "conflicto" y se resuelve a mano.
 - Cada comando git: timeout de 60 s, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `CREATE_NO_WINDOW` (sin ventanas de consola ni pedidos de contraseña).
 - `.git/index.lock` se borra solo si tiene más de 2 minutos y no hay ningún `git.exe` corriendo; si no, se aborta.

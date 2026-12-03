@@ -33,6 +33,9 @@ Estructura (para seguir afinando en Claude Code)
   antes de cada vista previa y antes de cada confirmación; sube los
   cambios después de cada ejecución real terminada bien. Corre con el
   mismo patrón hilo + cola (_sync_async) y nunca impide usar el programa.
+  El botón "Sincronizar ahora" muestra antes los archivos que va a subir
+  (DialogoSubida) y no sube nada si el usuario cancela; la subida automática
+  posterior a una ejecución real no pide esa confirmación.
 
 Requisitos: Python 3.8+ con Tkinter (viene incluido en la instalación
 estándar de Python para Windows).
@@ -49,21 +52,28 @@ import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+# Raíz del proyecto calculada desde este archivo: funciona igual en cualquier
+# PC y en cualquier carpeta donde esté el proyecto (sin rutas absolutas).
+RAIZ_PROYECTO = SCRIPT_DIR.parent
 PYTHON = sys.executable
 
 # Enlaces fijos de este proyecto (ajustar acá si cambian de lugar).
 URL_PROYECTO_CLAUDE = "https://claude.ai/cowork/project/019ffbd7-3313-756a-8ea9-a08cb158e185"
-CARPETA_PROVEEDORES = r"C:\Users\Maty y Katy\Mi unidad\Proveedores GV"
-ARCHIVO_EXCEL_PRINCIPAL = (
-    r"C:\Users\Maty y Katy\Desktop\ListaPreciosGiroVivo\archivo\Lista de Precios Giro Vivo 2026.xlsx"
-)
+ARCHIVO_EXCEL_PRINCIPAL = RAIZ_PROYECTO / "archivo" / "Lista de Precios Giro Vivo 2026.xlsx"
 NOMBRE_HOJA_ENTRADA = "Hoja1"
+
+# La carpeta de proveedores vive en Google Drive y su ruta cambia de una PC a
+# otra: se autodetecta o se pide una sola vez y queda en config_local.json
+# (no se versiona; ver resolver_carpeta_proveedores_guardada()).
+NOMBRE_CARPETA_PROVEEDORES = "Proveedores GV"
+LETRAS_UNIDAD_DRIVE = "GHIJKLMNOPQRSTUVWXYZ"
 
 ICONO_PATH = SCRIPT_DIR / "icono.ico"
 CONFIG_PATH = SCRIPT_DIR / "config_interfaz.json"
+CONFIG_LOCAL_PATH = SCRIPT_DIR / "config_local.json"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from actualizar_precios import listar_proveedores  # noqa: E402
@@ -71,7 +81,8 @@ from dolar import parse_dolar, validar_dolar  # noqa: E402
 from asignar_dolar import ARCHIVO_PATH as ARCHIVO_DOLAR, listar_marcas  # noqa: E402
 from ia_revision import MARCADOR_ITEMS_JSON_FIN, MARCADOR_ITEMS_JSON_INICIO  # noqa: E402
 from sincronizar_git import (  # noqa: E402
-    ResultadoSync, bajar_cambios, mensaje_commit, subir_cambios,
+    ResultadoSync, armar_texto_subida, bajar_cambios, describir_estado,
+    describir_estado_detalle, listar_pendientes_subida, mensaje_commit, subir_cambios,
 )
 
 PATRON_ITEMS_JSON = re.compile(
@@ -102,6 +113,79 @@ def guardar_config(datos):
     except OSError:
         pass
 
+
+# ---------------------------------------------------------------------------
+# Configuración propia de cada PC (rutas que cambian de una PC a otra)
+# ---------------------------------------------------------------------------
+def cargar_config_local(ruta=CONFIG_LOCAL_PATH):
+    """Lee scripts/config_local.json (ignorado por git: cada PC tiene el suyo).
+    Si no existe, está corrupto o no es un objeto JSON, devuelve {}."""
+    try:
+        with open(ruta, "r", encoding="utf-8") as f:
+            datos = json.load(f)
+        return datos if isinstance(datos, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return {}
+
+
+def guardar_config_local(datos, ruta=CONFIG_LOCAL_PATH):
+    """Guarda la config de esta PC. Devuelve True si pudo, False si no
+    (por ejemplo sin permisos de escritura); nunca lanza excepción."""
+    try:
+        with open(ruta, "w", encoding="utf-8") as f:
+            json.dump(datos, f, ensure_ascii=False, indent=2)
+        return True
+    except OSError:
+        return False
+
+
+def candidatos_carpeta_proveedores(perfil=None, letras=LETRAS_UNIDAD_DRIVE, es_carpeta=os.path.isdir):
+    """Carpetas 'Proveedores GV' que existen en lugares típicos de Google Drive:
+    el perfil del usuario actual y las unidades G: a Z: (Drive para escritorio).
+    Cubre 'Mi unidad' y 'My Drive' (Drive en inglés). Sin duplicados y en
+    orden de probabilidad. `perfil` y `es_carpeta` son inyectables para probar."""
+    if perfil is None:
+        perfil = Path(os.environ.get("USERPROFILE") or Path.home())
+    bases = []
+    perfil = Path(perfil)
+    for nombre in ("Mi unidad", "My Drive"):
+        bases.append(perfil / nombre)
+        bases.append(perfil / "Google Drive" / nombre)
+    bases.append(perfil / "Google Drive")
+    for letra in letras:
+        raiz = Path(f"{letra}:\\")
+        bases.extend([raiz / "Mi unidad", raiz / "My Drive", raiz])
+
+    vistos, encontrados = set(), []
+    for base in bases:
+        candidata = base / NOMBRE_CARPETA_PROVEEDORES
+        clave = os.path.normcase(str(candidata))
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        try:
+            if es_carpeta(str(candidata)):
+                encontrados.append(candidata)
+        except OSError:
+            continue
+    return encontrados
+
+
+def resolver_carpeta_proveedores_guardada(config_local, es_carpeta=os.path.isdir):
+    """Mira la ruta guardada en la config de esta PC. Devuelve (ruta, estado):
+    'ok' (existe), 'inexistente' (estaba guardada pero ya no está) o
+    'sin_guardar' (no hay nada válido guardado). La ruta es None salvo en 'ok'
+    y 'inexistente' (en este caso es la que ya no existe, para avisarla)."""
+    guardada = config_local.get("carpeta_proveedores") if isinstance(config_local, dict) else None
+    if not isinstance(guardada, str) or not guardada.strip():
+        return None, "sin_guardar"
+    try:
+        existe = es_carpeta(guardada)
+    except OSError:
+        existe = False
+    return guardada, ("ok" if existe else "inexistente")
+
+
 # ---------------------------------------------------------------------------
 # Paleta (inspirada en la identidad de marca: negro + verde lima)
 # ---------------------------------------------------------------------------
@@ -120,6 +204,108 @@ FUENTE_TITULO = ("Segoe UI", 16, "bold")
 FUENTE_SUBTITULO = ("Segoe UI", 10)
 FUENTE_BOTON_GRANDE = ("Segoe UI", 11, "bold")
 FUENTE_MONO = ("Consolas", 9)
+
+
+class DialogoSubida(tk.Toplevel):
+    """Cuadro modal (estilo oscuro) que muestra qué va a subir 'Sincronizar
+    ahora' y pide confirmación. El botón por defecto es Cancelar: tiene el
+    foco inicial, y Escape o cerrar la ventana también cancelan. El texto
+    viene armado de sincronizar_git.armar_texto_subida() (TextoSubida).
+    Uso: DialogoSubida.preguntar(root, texto) -> True si el usuario tocó Subir."""
+
+    def __init__(self, padre, texto):
+        super().__init__(padre)
+        self.confirmado = False
+        self.title("Subir cambios a GitHub")
+        self.configure(bg=COLOR_FONDO)
+        self.resizable(False, False)
+        self.transient(padre)
+        if ICONO_PATH.exists():
+            try:
+                self.iconbitmap(str(ICONO_PATH))
+            except tk.TclError:
+                pass
+
+        marco = tk.Frame(self, bg=COLOR_FONDO, padx=22, pady=18)
+        marco.pack(fill="both", expand=True)
+        ancho = 560
+
+        tk.Label(
+            marco, text=texto.encabezado, bg=COLOR_FONDO, fg=COLOR_TEXTO,
+            font=FUENTE_BOTON_GRANDE, anchor="w", justify="left", wraplength=ancho,
+        ).pack(fill="x", pady=(0, 10))
+
+        lista = tk.Frame(marco, bg=COLOR_TARJETA, padx=12, pady=10)
+        lista.pack(fill="x")
+        for etiqueta, ruta in texto.archivos:
+            fila = tk.Frame(lista, bg=COLOR_TARJETA)
+            fila.pack(fill="x", pady=1)
+            tk.Label(
+                fila, text=etiqueta, width=11, anchor="w", bg=COLOR_TARJETA,
+                fg=COLOR_ERROR if etiqueta == "Borrado" else COLOR_ACENTO, font=FUENTE_BASE,
+            ).pack(side="left", anchor="n")
+            tk.Label(
+                fila, text=ruta, anchor="w", justify="left", wraplength=ancho - 120,
+                bg=COLOR_TARJETA, fg=COLOR_TEXTO, font=FUENTE_BASE,
+            ).pack(side="left", fill="x", expand=True)
+        if texto.resto:
+            tk.Label(
+                lista, text=texto.resto, anchor="w", bg=COLOR_TARJETA,
+                fg=COLOR_TEXTO_SECUNDARIO, font=FUENTE_BASE,
+            ).pack(fill="x", pady=(4, 0))
+
+        def aviso(contenido, color, fuente=FUENTE_BASE):
+            if contenido:
+                tk.Label(
+                    marco, text=contenido, bg=COLOR_FONDO, fg=color, font=fuente,
+                    anchor="w", justify="left", wraplength=ancho,
+                ).pack(fill="x", pady=(12, 0))
+
+        aviso(texto.aviso_excel, COLOR_ALERTA, ("Segoe UI", 10, "bold"))
+        aviso(texto.nota_commits, COLOR_TEXTO_SECUNDARIO)
+        aviso(texto.aviso_abierto, COLOR_ERROR)
+        aviso(texto.pie, COLOR_TEXTO_SECUNDARIO)
+
+        botones = tk.Frame(marco, bg=COLOR_FONDO)
+        botones.pack(fill="x", pady=(16, 0))
+        self.btn_cancelar = ttk.Button(
+            botones, text="Cancelar", style="Acento.TButton", command=self._cancelar
+        )
+        self.btn_cancelar.pack(side="right")
+        self.btn_subir = ttk.Button(
+            botones, text=texto.texto_boton, style="Normal.TButton", command=self._subir
+        )
+        self.btn_subir.pack(side="right", padx=(0, 10))
+        # Enter sobre el botón con foco lo acciona (por defecto, Cancelar).
+        for boton in (self.btn_cancelar, self.btn_subir):
+            boton.bind("<Return>", lambda e, b=boton: b.invoke())
+        self.bind("<Escape>", lambda e: self._cancelar())
+        self.protocol("WM_DELETE_WINDOW", self._cancelar)
+
+        self.update_idletasks()
+        x = padre.winfo_rootx() + max(0, (padre.winfo_width() - self.winfo_reqwidth()) // 2)
+        y = padre.winfo_rooty() + max(0, (padre.winfo_height() - self.winfo_reqheight()) // 3)
+        self.geometry(f"+{x}+{y}")
+        self.btn_cancelar.focus_set()
+
+    def _subir(self):
+        self.confirmado = True
+        self.destroy()
+
+    def _cancelar(self):
+        self.confirmado = False
+        self.destroy()
+
+    @classmethod
+    def preguntar(cls, padre, texto):
+        dialogo = cls(padre, texto)
+        try:
+            dialogo.wait_visibility()
+            dialogo.grab_set()
+        except tk.TclError:
+            pass  # sin grab sigue siendo transient; el resultado por defecto es Cancelar
+        dialogo.wait_window(dialogo)
+        return dialogo.confirmado
 
 
 class InterfazGiroVivo:
@@ -156,7 +342,11 @@ class InterfazGiroVivo:
         self.sync_en_curso = False
         self.sync_desactivado = False
         self.estado_sync = ("Sincronizando con GitHub…", COLOR_TEXTO_SECUNDARIO)
+        # Línea secundaria (hora de la consulta y verificación del Excel),
+        # aparte para que ocupe poco lugar en el encabezado.
+        self.estado_sync_detalle = ""
         self.lbl_estado_sync = None
+        self.lbl_estado_sync_detalle = None
         self.btn_sync_ahora = None
         self.botones_tarjetas = []
 
@@ -283,11 +473,26 @@ class InterfazGiroVivo:
             command=self._sync_manual,
         )
         self.btn_sync_ahora.pack(side="right", padx=(12, 0))
+        columna_estado = tk.Frame(fila_estado, bg=COLOR_FONDO)
+        columna_estado.pack(side="left", fill="x", expand=True)
         self.lbl_estado_sync = tk.Label(
-            fila_estado, text=texto_sync, bg=COLOR_FONDO, fg=color_sync, font=FUENTE_SUBTITULO,
-            anchor="w", justify="left", wraplength=620,
+            columna_estado, text=texto_sync, bg=COLOR_FONDO, fg=color_sync,
+            font=FUENTE_SUBTITULO, anchor="w", justify="left", wraplength=620,
         )
-        self.lbl_estado_sync.pack(side="left", fill="x", expand=True)
+        self.lbl_estado_sync.pack(fill="x")
+        self.lbl_estado_sync_detalle = tk.Label(
+            columna_estado, text=self.estado_sync_detalle, bg=COLOR_FONDO,
+            fg=COLOR_TEXTO_SECUNDARIO, font=("Segoe UI", 9), anchor="w", justify="left",
+            wraplength=620,
+        )
+        self.lbl_estado_sync_detalle.pack(fill="x")
+        # El ajuste de línea sigue al ancho real de la ventana (con 620 fijo,
+        # las líneas largas se partían de más y el encabezado crecía).
+        for etiqueta in (self.lbl_estado_sync, self.lbl_estado_sync_detalle):
+            etiqueta.bind(
+                "<Configure>",
+                lambda e, w=etiqueta: w.configure(wraplength=max(200, e.width - 8)),
+            )
 
         fila_enlaces = ttk.Frame(marco)
         fila_enlaces.pack(fill="x", pady=(0, 14))
@@ -400,29 +605,89 @@ class InterfazGiroVivo:
     def _abrir_proyecto_claude(self):
         webbrowser.open(URL_PROYECTO_CLAUDE)
 
-    def _abrir_carpeta_proveedores(self):
-        try:
-            os.startfile(CARPETA_PROVEEDORES)  # noqa: S606 — abre el Explorador de Windows
-        except FileNotFoundError:
-            messagebox.showerror(
-                "No se encontró la carpeta",
-                f"No se pudo abrir:\n{CARPETA_PROVEEDORES}\n\n"
-                "Revisá que la ruta siga siendo la misma (por ejemplo, si cambió el nombre "
-                "de usuario de Windows o la unidad de Google Drive).",
+    def _recordar_carpeta_proveedores(self, ruta):
+        """Guarda la carpeta en la config de esta PC (config_local.json)."""
+        datos = cargar_config_local()
+        datos["carpeta_proveedores"] = str(ruta)
+        if not guardar_config_local(datos):
+            messagebox.showwarning(
+                "No se pudo recordar la carpeta",
+                "Abro la carpeta igual, pero no pude guardar la elección en esta PC. "
+                "La próxima vez te la voy a volver a pedir.",
             )
+
+    def _obtener_carpeta_proveedores(self):
+        """Devuelve la carpeta de proveedores de ESTA PC, o None si el usuario
+        no la eligió. Orden: ruta guardada -> autodetección -> selector."""
+        ruta, estado = resolver_carpeta_proveedores_guardada(cargar_config_local())
+        if estado == "ok":
+            return ruta
+
+        if estado == "inexistente":
+            messagebox.showwarning(
+                "No encuentro la carpeta de proveedores",
+                f"La carpeta que tenía guardada ya no está en esta PC:\n{ruta}\n\n"
+                "Revisá que Google Drive esté abierto. Si la moviste o le cambiaste el "
+                "nombre, indicame dónde quedó.",
+            )
+
+        candidatos = candidatos_carpeta_proveedores()
+        if len(candidatos) == 1:
+            self._recordar_carpeta_proveedores(candidatos[0])
+            return str(candidatos[0])
+        for candidata in candidatos:
+            if messagebox.askyesno(
+                "Carpeta de proveedores",
+                f"Encontré esta carpeta en la PC:\n{candidata}\n\n¿Es la de proveedores?",
+            ):
+                self._recordar_carpeta_proveedores(candidata)
+                return str(candidata)
+
+        if estado != "inexistente":
+            messagebox.showinfo(
+                "Carpeta de proveedores",
+                "Todavía no sé dónde está la carpeta de proveedores en esta PC "
+                f"(\"{NOMBRE_CARPETA_PROVEEDORES}\", dentro de Google Drive).\n\n"
+                "Elegila ahora. Es solo esta vez: el programa se acuerda.",
+            )
+        inicial = candidatos[0].parent if candidatos else Path.home()
+        elegida = filedialog.askdirectory(
+            parent=self.root,
+            title="Elegí la carpeta de proveedores",
+            initialdir=str(inicial),
+            mustexist=True,
+        )
+        if not elegida:  # canceló: no se guarda nada y no es un error
+            return None
+        elegida = os.path.normpath(elegida)
+        if not os.path.isdir(elegida):
+            messagebox.showerror("Carpeta no válida", f"No pude acceder a:\n{elegida}")
+            return None
+        self._recordar_carpeta_proveedores(elegida)
+        return elegida
+
+    def _abrir_carpeta_proveedores(self):
+        ruta = self._obtener_carpeta_proveedores()
+        if not ruta:
+            return
+        try:
+            os.startfile(ruta)  # noqa: S606 — abre el Explorador de Windows
         except Exception as e:
-            messagebox.showerror("No se pudo abrir la carpeta", str(e))
+            messagebox.showerror(
+                "No se pudo abrir la carpeta",
+                f"No se pudo abrir:\n{ruta}\n\nDetalle: {e}",
+            )
 
     def _abrir_excel_hoja1(self):
         """Abre el libro de precios activando puntualmente 'Hoja1', usando
         automatización COM de Excel (pywin32). Import diferido: si pywin32
         no está instalado, no rompe la app entera, solo este enlace."""
-        if not Path(ARCHIVO_EXCEL_PRINCIPAL).exists():
+        if not ARCHIVO_EXCEL_PRINCIPAL.exists():
             messagebox.showerror(
                 "No se encontró el archivo",
-                f"No se pudo abrir:\n{ARCHIVO_EXCEL_PRINCIPAL}\n\n"
-                "Revisá que la ruta siga siendo la misma (por ejemplo, si cambió el nombre "
-                "de usuario de Windows o se movió el archivo).",
+                "No encuentro la lista de precios en la carpeta del programa:\n"
+                f"{ARCHIVO_EXCEL_PRINCIPAL.relative_to(RAIZ_PROYECTO)}\n\n"
+                "Revisá que el archivo no se haya movido ni renombrado.",
             )
             return
 
@@ -1806,6 +2071,7 @@ class InterfazGiroVivo:
         ResultadoSync en una cola y root.after() es el único que toca widgets."""
         self.sync_en_curso = True
         self.estado_sync = ("Sincronizando con GitHub…", COLOR_TEXTO_SECUNDARIO)
+        self.estado_sync_detalle = ""
         self._refrescar_controles_inicio()
         cola = queue.Queue()
 
@@ -1832,28 +2098,30 @@ class InterfazGiroVivo:
         sondear()
 
     def _actualizar_estado_sync(self, resultado):
+        """Arma la línea de estado: qué está más actualizado (GitHub o esta
+        PC), cuándo y desde qué PC fue el último cambio en GitHub, y la
+        verificación del Excel. El texto de cada caso sale de
+        describir_estado() (sincronizar_git.py)."""
         hora = datetime.datetime.now().strftime("%H:%M")
-        if resultado.estado in ("ok", "sin_cambios"):
-            texto, color = f"Sincronizado con GitHub ({hora})", COLOR_ACENTO
-            if resultado.trajo_cambios:
-                texto += " — se bajaron cambios nuevos"
-                if any(a.endswith(".py") for a in resultado.archivos):
-                    texto += (". Se actualizaron scripts del programa: cerralo y volvé a "
-                              "abrirlo para usar la versión nueva")
-            elif resultado.pendiente_subir:
-                texto += " — hay cambios de esta PC pendientes de subir"
-            if resultado.verificacion:
-                texto += (". " if resultado.trajo_cambios or resultado.pendiente_subir else " — ")
-                texto += resultado.verificacion
-                if resultado.verificacion_nivel == "aviso":
-                    color = COLOR_ALERTA
-        elif resultado.estado in ("sin_conexion", "desactivado"):
-            texto, color = resultado.mensaje, COLOR_ALERTA
-        elif resultado.estado == "conflicto":
-            texto, color = resultado.mensaje, COLOR_ERROR
+        lineas, nivel = describir_estado(resultado)
+        if resultado.estado in ("ok", "sin_cambios", "conflicto"):
+            if (resultado.estado != "conflicto" and resultado.trajo_cambios
+                    and any(a.endswith(".py") for a in resultado.archivos)):
+                lineas.append("Se actualizaron scripts del programa: cerralo y volvé a abrirlo "
+                              "para usar la versión nueva.")
+            consulta = f"Consultado a las {hora}."
+            # "pendiente" (Excel con cambios sin subir) ya lo dice la línea de
+            # archivos sin guardar; no se repite.
+            if resultado.verificacion and resultado.verificacion_nivel != "pendiente":
+                consulta += " " + resultado.verificacion
+                if resultado.verificacion_nivel == "aviso" and nivel == "ok":
+                    nivel = "alerta"
+            detalle = consulta
         else:
-            texto, color = f"Error de sincronización: {resultado.mensaje}", COLOR_ERROR
-        self.estado_sync = (texto, color)
+            detalle = ""
+        color = {"ok": COLOR_ACENTO, "alerta": COLOR_ALERTA, "error": COLOR_ERROR}[nivel]
+        self.estado_sync = ("\n".join(lineas), color)
+        self.estado_sync_detalle = detalle
         self._refrescar_controles_inicio()
 
     def _refrescar_controles_inicio(self):
@@ -1862,6 +2130,13 @@ class InterfazGiroVivo:
         texto, color = self.estado_sync
         if self._existe(self.lbl_estado_sync):
             self.lbl_estado_sync.configure(text=texto, fg=color)
+        if self._existe(self.lbl_estado_sync_detalle):
+            self.lbl_estado_sync_detalle.configure(text=self.estado_sync_detalle)
+            # Vacía no ocupa lugar en el encabezado.
+            if self.estado_sync_detalle:
+                self.lbl_estado_sync_detalle.pack(fill="x")
+            else:
+                self.lbl_estado_sync_detalle.pack_forget()
         estado_tarjetas = "disabled" if self.sync_en_curso else "normal"
         for boton in self.botones_tarjetas:
             if self._existe(boton):
@@ -1878,6 +2153,14 @@ class InterfazGiroVivo:
             "sin_conexion": "alerta", "desactivado": "alerta",
         }.get(resultado.estado)
         widget_texto.insert(tk.END, f"[GitHub] {resultado.mensaje}\n", etiqueta)
+        # Subida terminada bien: lista los archivos realmente subidos (en la
+        # bajada, `archivos` son los que se bajaron: ahí no se lista).
+        if resultado.estado == "ok" and not resultado.trajo_cambios and resultado.archivos:
+            widget_texto.insert(tk.END, f"Archivos subidos ({len(resultado.archivos)}):\n")
+            for nombre in resultado.archivos[:50]:
+                widget_texto.insert(tk.END, f"  - {nombre}\n")
+            if len(resultado.archivos) > 50:
+                widget_texto.insert(tk.END, f"  … y {len(resultado.archivos) - 50} más\n")
         if resultado.detalle and resultado.estado not in ("ok", "sin_cambios"):
             widget_texto.insert(tk.END, resultado.detalle.rstrip() + "\n", etiqueta)
         if resultado.detalle_verificacion:
@@ -1885,7 +2168,31 @@ class InterfazGiroVivo:
             widget_texto.insert(
                 tk.END, resultado.detalle_verificacion.rstrip() + "\n", etiqueta_verif
             )
+        sin_guardar = resultado.archivos_sin_guardar or []
+        if sin_guardar:
+            widget_texto.insert(
+                tk.END,
+                f"Archivos modificados sin guardar en esta PC ({len(sin_guardar)}):\n",
+                "alerta",
+            )
+            for nombre in sin_guardar[:50]:
+                widget_texto.insert(tk.END, f"  - {nombre}\n")
+            if len(sin_guardar) > 50:
+                widget_texto.insert(tk.END, f"  … y {len(sin_guardar) - 50} más\n")
         widget_texto.see(tk.END)
+
+    @staticmethod
+    def _texto_estado_dialogo(resultado, maximo=15):
+        """Líneas de estado (sin repetir el mensaje del resultado) y nombres
+        de los archivos sin guardar, para los diálogos de 'Sincronizar ahora'."""
+        partes = list(describir_estado_detalle(resultado))
+        sin_guardar = resultado.archivos_sin_guardar or []
+        if sin_guardar:
+            partes.append("Archivos modificados sin guardar:")
+            partes.extend(f"  - {n}" for n in sin_guardar[:maximo])
+            if len(sin_guardar) > maximo:
+                partes.append(f"  … y {len(sin_guardar) - maximo} más")
+        return "\n".join(partes)
 
     def _bajar_antes(self, widget_texto, botones, continuar):
         """Limpia la salida, corre bajar_cambios() y llama a
@@ -2010,12 +2317,22 @@ class InterfazGiroVivo:
     def _sync_manual(self):
         """Botón 'Sincronizar ahora': baja cambios y después sube lo
         pendiente (por ejemplo, ediciones hechas en el Excel o en el código
-        fuera del programa)."""
+        fuera del programa), pero solo tras mostrar qué se sube y recibir la
+        confirmación del usuario (DialogoSubida). La subida automática de
+        _al_terminar_ejecucion no pasa por acá y no pide confirmación."""
         if self.sync_en_curso or self.proceso_en_curso or self.sync_desactivado:
             return
 
         def tras_subir(bajada, subida):
             texto = f"Bajar: {bajada.mensaje}\n\nSubir: {subida.mensaje}"
+            if subida.estado == "ok" and subida.archivos:
+                texto += f"\n\nArchivos subidos ({len(subida.archivos)}):"
+                texto += "".join(f"\n  - {a}" for a in subida.archivos[:15])
+                if len(subida.archivos) > 15:
+                    texto += f"\n  … y {len(subida.archivos) - 15} más"
+            estado = self._texto_estado_dialogo(subida)
+            if estado:
+                texto += f"\n\n{estado}"
             if subida.detalle_verificacion:
                 texto += f"\n\n{subida.detalle_verificacion}"
             if subida.estado in ("ok", "sin_cambios"):
@@ -2028,6 +2345,9 @@ class InterfazGiroVivo:
         def tras_bajar(bajada):
             if bajada.estado not in ("ok", "sin_cambios"):
                 texto = bajada.mensaje + (f"\n\n{bajada.detalle}" if bajada.detalle else "")
+                estado = self._texto_estado_dialogo(bajada)
+                if estado:
+                    texto += f"\n\n{estado}"
                 if bajada.detalle_verificacion:
                     texto += f"\n\n{bajada.detalle_verificacion}"
                 if bajada.estado in ("conflicto", "error"):
@@ -2035,10 +2355,35 @@ class InterfazGiroVivo:
                 else:
                     messagebox.showwarning("Sincronización", texto)
                 return
+            self._sync_async(listar_pendientes_subida, lambda previa: tras_listar(bajada, previa))
+
+        def subir(bajada):
             self._sync_async(
                 subir_cambios, lambda subida: tras_subir(bajada, subida),
                 mensaje_commit("sincronización manual", "cambios hechos fuera del programa"),
             )
+
+        def tras_listar(bajada, previa):
+            if previa.estado not in ("ok", "sin_cambios"):
+                # No se pudo saber qué se subiría: no se sube a ciegas.
+                texto = previa.mensaje + (f"\n\n{previa.detalle}" if previa.detalle else "")
+                messagebox.showerror(
+                    "No se pudo preparar la subida", f"{texto}\n\nNo se subió nada."
+                )
+                return
+            if not previa.pendientes_subida:
+                subir(bajada)  # nada para confirmar: el flujo de siempre informa "no había cambios"
+                return
+            if not DialogoSubida.preguntar(self.root, armar_texto_subida(previa)):
+                # Cancelado: ni commit ni push. La línea de estado vuelve a lo
+                # que dejó la bajada, que sigue mostrando lo pendiente.
+                self._actualizar_estado_sync(bajada)
+                hora = datetime.datetime.now().strftime("%H:%M")
+                nota = f"Subida cancelada a las {hora}: los cambios siguen pendientes en esta PC."
+                self.estado_sync_detalle = f"{self.estado_sync_detalle} {nota}".strip()
+                self._refrescar_controles_inicio()
+                return
+            subir(bajada)
 
         self._sync_async(bajar_cambios, tras_bajar)
 
