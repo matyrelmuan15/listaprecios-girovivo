@@ -53,6 +53,7 @@ ENCABEZADOS_NO_ACTUALIZADOS = [
 MOTIVO_SIN_CODIGO = "Sin CodigoFactura en el Excel"
 MOTIVO_NO_EN_LISTA = "Código no incluido en la lista del proveedor (Hoja1)"
 MOTIVO_FORMATO = "Código en Hoja1 con precio de formato no reconocido"
+MOTIVO_ATIPICO_OMITIDO = "Atípico omitido al aplicar (Aplicar solo sin atípicos)"
 
 
 def _norm(valor):

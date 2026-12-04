@@ -253,17 +253,19 @@ def formatear_items_marcados(cambios, umbral_pct=UMBRAL_VARIACION_PCT):
 
 def obtener_items_marcados(cambios, umbral_pct=UMBRAL_VARIACION_PCT):
     """Devuelve los mismos ítems que formatear_items_marcados(), pero como
-    lista de diccionarios estructurados (hoja, codigo, producto,
-    valor_anterior, valor_nuevo, motivo) en vez de texto, para que quien
+    lista de diccionarios estructurados (hoja, fila, codigo, producto,
+    valor_anterior, valor_nuevo, variacion_pct, motivo) en vez de texto, para que quien
     llame los pueda mostrar como tabla."""
     marcados, _ = _detectar_sospechosos(cambios, umbral_pct)
     return [
         {
             "hoja": c.get("hoja"),
+            "fila": c.get("fila"),
             "codigo": c.get("codigo"),
             "producto": c.get("producto"),
             "valor_anterior": c.get("valor_anterior"),
             "valor_nuevo": c.get("valor_nuevo"),
+            "variacion_pct": c.get("_pct_variacion"),
             "motivo": c.get("_motivo"),
         }
         for c in marcados

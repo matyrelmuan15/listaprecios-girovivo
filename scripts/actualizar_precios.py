@@ -18,6 +18,7 @@ ni flags.
 MODO POR LÍNEA DE COMANDOS (para automatizar o repetir una corrida exacta)
 ----------------------------------------------------------------------------
     python actualizar_precios.py <proveedor> [--dolar VALOR] [--execute]
+                                 [--omitir-atipicos LISTA.json]
 
 Por defecto corre en modo DRY-RUN (no escribe nada, solo muestra el resumen
 de lo que haría). Para ejecutar los cambios reales, agregar --execute.
@@ -31,6 +32,15 @@ AVISO. Sin --dolar, DolarReferencia no se toca. El valor sigue la regla
 siempre decimal (no hay separador de miles: 1.350 es 1.35) y se escribe tal
 cual, sin redondear.
 
+--omitir-atipicos es opcional ("Aplicar solo sin atípicos" de la interfaz):
+recibe un JSON con la lista de ítems marcados de la vista previa (la misma que
+muestra el panel: lista de {"hoja", "fila", "codigo"}). Esas filas no reciben
+ningún cambio (ni PrecioConIVA, ni FechaActualizacion, ni DolarReferencia, ni
+ActualizadoSegun, ni fórmulas) y no generan filas en RegistroCambios. Antes de
+guardar se comprueba que los ítems marcados de esta corrida (misma función de
+ia_revision) sean exactamente esa lista; si no coinciden, la vista previa quedó
+desactualizada y se aborta sin backup ni escritura.
+
 Ejemplo:
     python actualizar_precios.py venzo
     python actualizar_precios.py venzo --dolar 1350,50
@@ -40,6 +50,7 @@ Reglas generales aplicadas: ver CLAUDE.md en la raíz del proyecto.
 """
 
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -56,6 +67,7 @@ from dolar import parse_dolar
 from ia_revision import (
     formatear_items_marcados,
     imprimir_items_marcados_json,
+    obtener_items_marcados,
     revisar_cambios_con_ia,
 )
 
@@ -73,6 +85,11 @@ HOJA_ENTRADA = "Hoja1"
 HOJA_REGISTRO = registro.HOJA_REGISTRO
 # Hojas de informe que nunca son destino (además de Hoja1, la excluida y el registro).
 HOJAS_INFORME = (act.HOJA_NO_ACTUALIZADOS,) + act.HOJAS_REEMPLAZADAS
+
+# Línea de resumen para la interfaz (una sola línea JSON, igual que la de ítems
+# marcados): cantidad de productos con match, actualizados y omitidos.
+MARCADOR_RESUMEN_JSON_INICIO = "##RESUMEN_PRECIOS_JSON##"
+MARCADOR_RESUMEN_JSON_FIN = "##FIN_RESUMEN_PRECIOS_JSON##"
 
 # El formato de RegistroCambios es único y compartido: vive en registro.py.
 # Este script no define encabezados propios.
@@ -313,6 +330,34 @@ def apply_formula(precio: float, params: dict) -> float:
     return round(resultado, 2)
 
 
+def clave_item(hoja, fila, codigo):
+    """Clave hoja + fila + código con que se identifica un ítem marcado (la
+    misma terna que muestra el panel de la interfaz)."""
+    return (str(hoja), int(fila), normalize_code(codigo))
+
+
+def cargar_omitidos(ruta):
+    """Lee la lista de ítems a omitir (JSON: lista de dicts con hoja, fila y
+    codigo, tal como la emite imprimir_items_marcados_json). Devuelve un set de
+    claves. Lanza ValueError si el archivo no se puede leer, está vacío o
+    tiene ítems incompletos."""
+    try:
+        datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"no se pudo leer la lista de atípicos a omitir ({ruta}): {e}")
+    if not isinstance(datos, list) or not datos:
+        raise ValueError("la lista de atípicos a omitir está vacía o no es una lista.")
+    claves = set()
+    for item in datos:
+        try:
+            if item.get("fila") is None or isinstance(item.get("fila"), bool):
+                raise ValueError
+            claves.add(clave_item(item["hoja"], item["fila"], item["codigo"]))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise ValueError(f"ítem inválido en la lista de atípicos a omitir: {item!r}")
+    return claves
+
+
 def backup_archivo():
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -324,12 +369,22 @@ def backup_archivo():
 # ---------------------------------------------------------------------------
 # Lógica principal
 # ---------------------------------------------------------------------------
-def procesar(proveedor: str, execute: bool, dolar=None):
+def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
     # El dólar opcional se valida antes de abrir el libro: si es inválido se
     # aborta sin tocar nada.
     if dolar is not None:
         try:
             dolar = parse_dolar(dolar)
+        except ValueError as e:
+            print(f"ERROR: {e} No se abrió ni modificó el archivo.")
+            sys.exit(1)
+
+    # "Aplicar solo sin atípicos": lista de ítems (hoja + fila + código) que no
+    # se tocan. También se valida antes de abrir el libro.
+    omitir_claves = None
+    if omitir is not None:
+        try:
+            omitir_claves = cargar_omitidos(omitir)
         except ValueError as e:
             print(f"ERROR: {e} No se abrió ni modificó el archivo.")
             sys.exit(1)
@@ -438,6 +493,8 @@ def procesar(proveedor: str, execute: bool, dolar=None):
         detalle_corrida += f" | Dólar: {dolar}"
     if limpiar_espacios:
         detalle_corrida += " | Limpieza de espacios en códigos de Hoja1"
+    if omitir_claves is not None:
+        detalle_corrida += f" | Solo sin atípicos: {len(omitir_claves)} omitidos"
     corrida = registro.RegistroCorrida(registro.TIPO_PRECIOS, detalle_corrida)
 
     # Una fila de registro por cada código de Hoja1 limpiado (regla 8).
@@ -459,6 +516,7 @@ def procesar(proveedor: str, execute: bool, dolar=None):
     total_actualizado_segun = 0  # celdas ActualizadoSegun que cambian a "Lista proveedor"
     hojas_sin_actualizado = []  # hojas con matches pero sin columna ActualizadoSegun
     no_actualizados = []  # filas de las marcas del proveedor que no recibieron precio
+    omitidos = []  # ítems marcados que no se tocan ("Aplicar solo sin atípicos")
     codigos_formato_invalido = {norm for norm, _ in avisos_formato}
 
     fecha_hoy = datetime.now().strftime("%d/%m/%Y")
@@ -536,11 +594,39 @@ def procesar(proveedor: str, execute: bool, dolar=None):
 
             cambios_precio.append({
                 "hoja": sheet_name,
+                "fila": fila_num,
                 "codigo": match,
                 "producto": nombre_valor,
                 "valor_anterior": valor_anterior_precio,
                 "valor_nuevo": precio_nuevo,
             })
+
+            # Ítem marcado omitido: sigue en cambios_precio (para que la lista
+            # de marcados de esta corrida sea la misma que la de la vista
+            # previa), pero no recibe ningún cambio ni genera registro.
+            if omitir_claves is not None and clave_item(sheet_name, fila_num, match) in omitir_claves:
+                omitidos.append({
+                    "hoja": sheet_name, "fila": fila_num, "codigo": match,
+                    "producto": nombre_valor, "precio": valor_anterior_precio,
+                    "precio_propuesto": precio_nuevo,
+                })
+                if marcas_prov and act.marca_coincide(marca_valor, marcas_prov):
+                    no_actualizados.append({
+                        "Hoja": sheet_name,
+                        "Fila": fila_num,
+                        "CodigoDux": row[col_codigodux - 1].value if col_codigodux else None,
+                        "NombreProducto": nombre_valor,
+                        "CodigoFactura": celda_codfac.value,
+                        "Marca": marca_valor,
+                        "PrecioConIVA": valor_anterior_precio,
+                        "FechaActualizacion": valor_anterior_fecha,
+                        "ActualizadoSegun": (
+                            row[col_actualizado - 1].value if col_actualizado else None
+                        ),
+                        "Motivo": act.MOTIVO_ATIPICO_OMITIDO,
+                    })
+                codigos_no_encontrados.discard(match)  # el código sí estaba en la lista
+                continue
 
             # Una fila de registro por cada celda modificada (regla 8):
             # PrecioConIVA y FechaActualizacion.
@@ -614,6 +700,32 @@ def procesar(proveedor: str, execute: bool, dolar=None):
             if col_actualizado is None:
                 hojas_sin_actualizado.append(sheet_name)
 
+    # ---- Verificación de la lista de omitidos ----
+    # Los ítems marcados de esta corrida (misma función que arma el panel) tienen
+    # que ser exactamente los que llegaron para omitir. Si no, el archivo o
+    # Hoja1 cambiaron desde la vista previa: se aborta sin backup ni escritura
+    # (los cambios hechos hasta acá solo están en memoria).
+    if omitir_claves is not None:
+        marcados_ahora = {
+            clave_item(it["hoja"], it["fila"], it["codigo"])
+            for it in obtener_items_marcados(cambios_precio)
+        }
+        if marcados_ahora != omitir_claves:
+            print(
+                "\nERROR: la lista de atípicos a omitir no coincide con los ítems marcados "
+                "de esta corrida (el archivo o Hoja1 cambiaron desde la vista previa). "
+                "Corré de nuevo la vista previa. No se creó backup ni se modificó el archivo."
+            )
+            for titulo, claves in (
+                ("En la lista recibida pero no marcados ahora", omitir_claves - marcados_ahora),
+                ("Marcados ahora pero no en la lista recibida", marcados_ahora - omitir_claves),
+            ):
+                if claves:
+                    print(f"  {titulo}: {len(claves)}")
+                    for hoja, fila, codigo in sorted(claves)[:10]:
+                        print(f"    - [{hoja}] fila {fila} código '{codigo}'")
+            sys.exit(1)
+
     # ---- Columna E de Hoja1: códigos sin match ----
     no_encontrados_ordenados = sorted(codigos_no_encontrados)
     if execute:
@@ -660,7 +772,12 @@ def procesar(proveedor: str, execute: bool, dolar=None):
     print(f"Fórmula aplicada: {params}")
     if dolar is not None:
         print(f"Dólar asignado: {dolar}")
-    print(f"Total de coincidencias encontradas: {total_coincidencias}")
+    if omitir_claves is not None:
+        print("Modo de aplicación: solo sin atípicos")
+        print(f"Total de coincidencias encontradas: {total_coincidencias + len(omitidos)}")
+        print(f"Atípicos omitidos (sin ningún cambio): {len(omitidos)}")
+    else:
+        print(f"Total de coincidencias encontradas: {total_coincidencias}")
     print(f"Total de precios modificados: {total_coincidencias}")
     print(f"Total de fechas modificadas: {total_coincidencias}")
     if dolar is not None:
@@ -765,6 +882,23 @@ def procesar(proveedor: str, execute: bool, dolar=None):
     if detalle_marcados:
         print(detalle_marcados)
     imprimir_items_marcados_json(cambios_precio)
+    print(
+        MARCADOR_RESUMEN_JSON_INICIO
+        + json.dumps({
+            "productos": total_coincidencias + len(omitidos),
+            "actualizados": total_coincidencias,
+            "omitidos": len(omitidos),
+        })
+        + MARCADOR_RESUMEN_JSON_FIN
+    )
+
+    if omitidos:
+        print(f"\nAtípicos omitidos: {len(omitidos)} producto(s) quedaron SIN actualizar "
+              "(ni precio, ni fecha, ni dólar):")
+        for it in omitidos:
+            print(f"  - [{it['hoja']}] fila {it['fila']} código '{it['codigo']}' — "
+                  f"{it['producto'] or '(sin nombre)'}: queda en {it['precio']} "
+                  f"(propuesto {it['precio_propuesto']})")
 
     if not execute:
         registro.imprimir_previsualizacion(corrida)
@@ -855,6 +989,16 @@ def main():
             "actualizadas (acepta coma o punto decimal, ej. 1350,50)."
         ),
     )
+    parser.add_argument(
+        "--omitir-atipicos",
+        dest="omitir_atipicos",
+        default=None,
+        metavar="LISTA.json",
+        help=(
+            "Opcional. JSON con los ítems marcados de la vista previa (hoja, fila, "
+            "codigo) que NO se actualizan (\"Aplicar solo sin atípicos\")."
+        ),
+    )
     args = parser.parse_args()
 
     if args.proveedor is None:
@@ -863,7 +1007,7 @@ def main():
         return
 
     # Con argumentos explícitos: comportamiento clásico por línea de comandos.
-    procesar(args.proveedor, args.execute, dolar=args.dolar)
+    procesar(args.proveedor, args.execute, dolar=args.dolar, omitir=args.omitir_atipicos)
 
 
 if __name__ == "__main__":

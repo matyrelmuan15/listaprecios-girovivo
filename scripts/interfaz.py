@@ -76,7 +76,9 @@ CONFIG_PATH = SCRIPT_DIR / "config_interfaz.json"
 CONFIG_LOCAL_PATH = SCRIPT_DIR / "config_local.json"
 
 sys.path.insert(0, str(SCRIPT_DIR))
-from actualizar_precios import listar_proveedores  # noqa: E402
+from actualizar_precios import (  # noqa: E402
+    MARCADOR_RESUMEN_JSON_FIN, MARCADOR_RESUMEN_JSON_INICIO, listar_proveedores,
+)
 from dolar import parse_dolar, validar_dolar  # noqa: E402
 from asignar_dolar import ARCHIVO_PATH as ARCHIVO_DOLAR, listar_marcas  # noqa: E402
 from ia_revision import MARCADOR_ITEMS_JSON_FIN, MARCADOR_ITEMS_JSON_INICIO  # noqa: E402
@@ -85,8 +87,24 @@ from sincronizar_git import (  # noqa: E402
     describir_estado_detalle, listar_pendientes_subida, mensaje_commit, subir_cambios,
 )
 
+# Columnas del panel de ítems marcados: (clave, encabezado, ancho, anclaje, tipo).
+# 'numero' ordena y se exporta como número; 'texto', como texto.
+COLUMNAS_ITEMS_MARCADOS = (
+    ("hoja", "Hoja", 110, "w", "texto"),
+    ("fila", "Fila", 55, "e", "numero"),
+    ("codigo", "Código", 90, "w", "texto"),
+    ("producto", "Producto", 230, "w", "texto"),
+    ("anterior", "Anterior", 90, "e", "numero"),
+    ("nuevo", "Nuevo", 90, "e", "numero"),
+    ("variacion", "Variación %", 95, "e", "numero"),
+    ("motivo", "Motivo", 330, "w", "texto"),
+)
+
 PATRON_ITEMS_JSON = re.compile(
     re.escape(MARCADOR_ITEMS_JSON_INICIO) + r"(.*)" + re.escape(MARCADOR_ITEMS_JSON_FIN)
+)
+PATRON_RESUMEN_JSON = re.compile(
+    re.escape(MARCADOR_RESUMEN_JSON_INICIO) + r"(.*)" + re.escape(MARCADOR_RESUMEN_JSON_FIN)
 )
 
 
@@ -362,6 +380,21 @@ class InterfazGiroVivo:
 
         estilo.configure("TFrame", background=COLOR_FONDO)
         estilo.configure("Tarjeta.TFrame", background=COLOR_TARJETA)
+
+        # Tabla del panel de ítems marcados (Actualizar precios).
+        estilo.configure(
+            "Atipicos.Treeview", background="#0A0A0A", fieldbackground="#0A0A0A",
+            foreground=COLOR_TEXTO, bordercolor=COLOR_BORDE, rowheight=24, font=FUENTE_BASE,
+        )
+        estilo.map(
+            "Atipicos.Treeview",
+            background=[("selected", COLOR_ACENTO)], foreground=[("selected", COLOR_ACENTO_TEXTO)],
+        )
+        estilo.configure(
+            "Atipicos.Treeview.Heading", background=COLOR_TARJETA, foreground=COLOR_TEXTO,
+            font=("Segoe UI", 10, "bold"), relief="flat", padding=(6, 4),
+        )
+        estilo.map("Atipicos.Treeview.Heading", background=[("active", COLOR_TARJETA_HOVER)])
 
         estilo.configure(
             "TLabel", background=COLOR_FONDO, foreground=COLOR_TEXTO, font=FUENTE_BASE
@@ -773,7 +806,18 @@ class InterfazGiroVivo:
 
         self._encabezado_pantalla(marco, "Actualizar precios")
 
-        fila_proveedor = ttk.Frame(marco)
+        # Controles y resultados (dry-run) a la izquierda; panel de ítems
+        # marcados a la derecha, a toda la altura. El borde entre ambos se
+        # arrastra con el mouse.
+        self._ampliar_ventana(1180, 680)
+        divisor = ttk.PanedWindow(marco, orient="horizontal")
+        divisor.pack(fill="both", expand=True)
+        lado_izquierdo = ttk.Frame(divisor)
+        lado_derecho = ttk.Frame(divisor)
+        divisor.add(lado_izquierdo, weight=1)
+        divisor.add(lado_derecho, weight=1)
+
+        fila_proveedor = ttk.Frame(lado_izquierdo)
         fila_proveedor.pack(fill="x", pady=(4, 12))
         ttk.Label(fila_proveedor, text="Proveedor:").pack(side="left", padx=(0, 8))
 
@@ -789,24 +833,24 @@ class InterfazGiroVivo:
         combo.pack(side="left")
         if not proveedores:
             ttk.Label(
-                marco,
+                lado_izquierdo,
                 text="No se encontró ningún proveedor con NOTAS.md en la carpeta 'proveedores/'.",
                 foreground=COLOR_ERROR,
             ).pack(anchor="w", pady=(0, 8))
 
         # Dólar opcional. No se guarda en la configuración: cambia seguido y
         # arrancar vacío evita asignar por error un valor viejo.
-        fila_dolar = ttk.Frame(marco)
-        fila_dolar.pack(fill="x", pady=(0, 12))
+        fila_dolar = ttk.Frame(lado_izquierdo)
+        fila_dolar.pack(fill="x", pady=(0, 4))
         ttk.Label(fila_dolar, text="Valor dólar (opcional):").pack(side="left", padx=(0, 8))
         self.var_dolar_ap = tk.StringVar()
         ttk.Entry(fila_dolar, textvariable=self.var_dolar_ap, width=14).pack(side="left")
         ttk.Label(
-            fila_dolar,
+            lado_izquierdo,
             text=("Si lo completás (ej. 1515 o 1515,50), se asigna a DolarReferencia "
                   "de los productos actualizados. Dejalo vacío para no tocar el dólar."),
-            style="Subtitulo.TLabel", wraplength=420, justify="left",
-        ).pack(side="left", padx=(10, 0))
+            style="Subtitulo.TLabel", wraplength=440, justify="left",
+        ).pack(anchor="w", pady=(0, 12))
 
         # Firma (proveedor + dólar) del último dry-run que terminó bien.
         # "Confirmar y aplicar" solo se habilita si la firma actual coincide.
@@ -814,7 +858,7 @@ class InterfazGiroVivo:
         self.var_proveedor.trace_add("write", self._ap_al_cambiar_parametro)
         self.var_dolar_ap.trace_add("write", self._ap_al_cambiar_parametro)
 
-        fila_botones = ttk.Frame(marco)
+        fila_botones = ttk.Frame(lado_izquierdo)
         fila_botones.pack(fill="x", pady=(0, 10))
         self.btn_ap_preview = ttk.Button(
             fila_botones, text="Vista previa (dry-run)", style="Normal.TButton",
@@ -823,25 +867,96 @@ class InterfazGiroVivo:
         self.btn_ap_preview.pack(side="left", padx=(0, 8))
         self.btn_ap_confirmar = ttk.Button(
             fila_botones, text="Confirmar y aplicar", style="Acento.TButton",
-            command=self._ap_correr_confirmar, state="disabled",
+            command=lambda: self._ap_correr_confirmar("unico"), state="disabled",
         )
         self.btn_ap_confirmar.pack(side="left")
 
-        self.texto_ap = self._crear_area_salida(marco)
-        self.tabla_ap = self._crear_tabla_items_marcados(marco)
+        # Con ítems marcados en la vista previa, el botón único se reemplaza
+        # por estos dos (ver _ap_actualizar_botones). La fila queda siempre en
+        # su lugar; solo se muestran u ocultan los botones de adentro.
+        self.fila_ap_aplicar = ttk.Frame(lado_izquierdo)
+        self.fila_ap_aplicar.pack(fill="x")
+        self.btn_ap_todo = ttk.Button(
+            self.fila_ap_aplicar, text="Aplicar todo", style="Acento.TButton",
+            command=lambda: self._ap_correr_confirmar("todo"), state="disabled",
+        )
+        self.btn_ap_sin_atipicos = ttk.Button(
+            self.fila_ap_aplicar, text="Aplicar solo sin atípicos", style="Normal.TButton",
+            command=lambda: self._ap_correr_confirmar("sin_atipicos"), state="disabled",
+        )
+        # Datos de la última vista previa válida: lista de marcados del panel
+        # y cantidad de productos. None = no hay vista previa válida.
+        self.ap_preview = None
+
+        self.texto_ap = self._crear_area_salida(lado_izquierdo)
+        self.tabla_ap = self._crear_panel_items_marcados(lado_derecho)
+        marco.after(60, lambda: self._ubicar_divisor(divisor))
 
         return marco
 
+    def _ampliar_ventana(self, ancho_min, alto_min):
+        """Agranda la ventana (sin achicarla nunca) para que entren los dos
+        lados de la pantalla, sin pasarse del tamaño del monitor."""
+        self.root.update_idletasks()
+        ancho = max(self.root.winfo_width(), ancho_min)
+        alto = max(self.root.winfo_height(), alto_min)
+        ancho = min(ancho, self.root.winfo_screenwidth() - 40)
+        alto = min(alto, self.root.winfo_screenheight() - 80)
+        if ancho != self.root.winfo_width() or alto != self.root.winfo_height():
+            self.root.geometry(f"{ancho}x{alto}")
+
+    def _ubicar_divisor(self, divisor, proporcion=0.42):
+        """Posición inicial del borde arrastrable (42 % para controles y
+        resultados, el resto para la tabla de ítems marcados)."""
+        if not self._existe(divisor):
+            return
+        divisor.update_idletasks()
+        ancho = divisor.winfo_width()
+        if ancho > 1:
+            divisor.sashpos(0, int(ancho * proporcion))
+
     def _ap_al_cambiar_parametro(self, *_):
-        """Cualquier cambio de proveedor o dólar invalida el dry-run previo."""
+        """Cualquier cambio de proveedor o dólar invalida el dry-run previo
+        (y con él los números de los botones de aplicación)."""
         self.ap_dryrun_firma = None
+        self.ap_preview = None
         if not (self.proceso_en_curso or self.sync_en_curso):
-            self.btn_ap_confirmar.configure(state="disabled")
+            self._ap_actualizar_botones()
 
     def _ap_restaurar_botones(self):
         self.btn_ap_preview.configure(state="normal")
-        listo = self.ap_dryrun_firma is not None and self.ap_dryrun_firma == self._ap_firma_actual()
-        self.btn_ap_confirmar.configure(state="normal" if listo else "disabled")
+        self._ap_actualizar_botones()
+
+    def _ap_preview_vigente(self):
+        return self.ap_dryrun_firma is not None and self.ap_dryrun_firma == self._ap_firma_actual()
+
+    def _ap_actualizar_botones(self, habilitar=True):
+        """Sin ítems marcados (o sin vista previa válida): botón único
+        'Confirmar y aplicar', como siempre. Con N marcados y M normales:
+        'Aplicar todo (incluye N atípicos)' y 'Aplicar solo sin atípicos (M)'.
+        Solo se habilitan con una vista previa válida para el proveedor y
+        dólar actuales."""
+        if not self._existe(self.btn_ap_confirmar):
+            return
+        listo = habilitar and self._ap_preview_vigente()
+        previa = self.ap_preview if listo else None
+        if previa and previa["marcados"]:
+            n = len(previa["marcados"])
+            m = previa["productos"] - n
+            self.btn_ap_confirmar.pack_forget()
+            self.btn_ap_todo.configure(
+                text=f"Aplicar todo (incluye {n} atípico{'s' if n != 1 else ''})", state="normal",
+            )
+            self.btn_ap_sin_atipicos.configure(
+                text=f"Aplicar solo sin atípicos ({m})", state="normal" if m > 0 else "disabled",
+            )
+            self.btn_ap_todo.pack(side="left", padx=(0, 8), pady=(0, 10))
+            self.btn_ap_sin_atipicos.pack(side="left", pady=(0, 10))
+        else:
+            self.btn_ap_todo.pack_forget()
+            self.btn_ap_sin_atipicos.pack_forget()
+            self.btn_ap_confirmar.pack(side="left")
+            self.btn_ap_confirmar.configure(state="normal" if listo else "disabled")
 
     def _ap_firma_actual(self):
         return (self.var_proveedor.get().strip(), self.var_dolar_ap.get().strip())
@@ -867,6 +982,10 @@ class InterfazGiroVivo:
             cmd += ["--execute"]
         return cmd
 
+    def _ap_botones(self):
+        return [self.btn_ap_preview, self.btn_ap_confirmar, self.btn_ap_todo,
+                self.btn_ap_sin_atipicos]
+
     def _ap_correr_preview(self):
         proveedor = self.var_proveedor.get().strip()
         if not proveedor:
@@ -877,76 +996,176 @@ class InterfazGiroVivo:
             return
         self.config_interfaz["proveedor"] = proveedor
         guardar_config(self.config_interfaz)
-        self.btn_ap_confirmar.configure(state="disabled")
         firma = self._ap_firma_actual()
         self.ap_dryrun_firma = None
+        self.ap_preview = None
+        self._ap_actualizar_botones()
         cmd = self._ap_armar_comando(proveedor, dolar, execute=False)
-        botones = [self.btn_ap_preview, self.btn_ap_confirmar]
-        self._bajar_antes_de_preview(
-            self.texto_ap, botones,
-            lambda: self._ejecutar_comando_async(
+        botones = self._ap_botones()
+
+        def lanzar():
+            self.tabla_ap["proveedor_corrida"] = proveedor
+            self._ejecutar_comando_async(
                 cmd, self.texto_ap, botones, tabla=self.tabla_ap, limpiar_salida=False,
                 on_finish=lambda codigo: self._ap_al_terminar_preview(codigo, firma),
-            ),
-        )
+            )
+
+        self._bajar_antes_de_preview(self.texto_ap, botones, lanzar)
 
     def _ap_al_terminar_preview(self, codigo, firma):
         # _finalizar_proceso() rehabilita los botones a ciegas; si el dry-run
         # falló o se cambió el proveedor/dólar mientras corría, no vale.
-        valido = codigo == 0 and firma == self._ap_firma_actual()
+        # La lista de marcados que se guarda es la misma que quedó en el panel.
+        panel = self.tabla_ap
+        resumen = panel.get("resumen") or {}
+        valido = (
+            codigo == 0 and firma == self._ap_firma_actual() and panel.get("recibido")
+            and isinstance(resumen.get("productos"), int)
+        )
+        if valido:
+            marcados = [
+                {"hoja": it.get("hoja"), "fila": it.get("fila"), "codigo": it.get("codigo")}
+                for it in panel["items"]
+            ]
+            # Sin hoja + fila + código completos no se puede omitir con
+            # seguridad: la vista previa no sirve para aplicar.
+            if any(m["hoja"] is None or m["fila"] is None or m["codigo"] is None for m in marcados):
+                valido = False
         self.ap_dryrun_firma = firma if valido else None
-        self.btn_ap_confirmar.configure(state="normal" if valido else "disabled")
+        self.ap_preview = {
+            "marcados": marcados, "productos": resumen["productos"],
+        } if valido else None
+        self._ap_actualizar_botones()
 
-    def _ap_correr_confirmar(self):
+    def _ap_correr_confirmar(self, modo):
+        """modo: 'unico' (sin marcados, como siempre), 'todo' (incluye los
+        atípicos) o 'sin_atipicos' (omite los ítems marcados del panel)."""
         proveedor = self.var_proveedor.get().strip()
         if not proveedor:
             return
-        if self.ap_dryrun_firma != self._ap_firma_actual():
+        if not self._ap_preview_vigente() or self.ap_preview is None:
             messagebox.showerror(
                 "Falta la vista previa",
                 "Corré primero la vista previa con este mismo proveedor y valor de dólar.",
             )
-            self.btn_ap_confirmar.configure(state="disabled")
+            self._ap_actualizar_botones()
             return
         ok, dolar = self._ap_dolar_validado()
         if not ok:
             return
         firma = self._ap_firma_actual()
-        botones = [self.btn_ap_preview, self.btn_ap_confirmar]
+        previa = self.ap_preview
+        botones = self._ap_botones()
+        n = len(previa["marcados"])
+        total = previa["productos"]
+        if modo == "sin_atipicos" and total - n <= 0:
+            return
 
         def invalidar():
             self.ap_dryrun_firma = None
+            self.ap_preview = None
 
         def aplicar():
             # Si se tocó el proveedor o el dólar mientras se sincronizaba,
             # la vista previa ya no corresponde.
-            if self._ap_firma_actual() != firma:
-                self.ap_dryrun_firma = None
+            if self._ap_firma_actual() != firma or self.ap_preview is not previa:
+                invalidar()
                 self._ap_restaurar_botones()
                 return
             texto_dolar = f" y asignar dólar {dolar} a DolarReferencia" if dolar is not None else ""
-            if not messagebox.askyesno(
-                "Confirmar cambios reales",
-                f"Esto va a modificar el archivo real para el proveedor '{proveedor}'"
-                f"{texto_dolar} (con backup previo). ¿Confirmás?",
-            ):
+            if modo == "unico":
+                pregunta = (
+                    f"Esto va a modificar el archivo real para el proveedor '{proveedor}'"
+                    f"{texto_dolar} (con backup previo). ¿Confirmás?"
+                )
+            elif modo == "todo":
+                texto_dolar_t = (f"\nEl dólar {dolar} se asigna a DolarReferencia de esos "
+                                 f"{total} productos." if dolar is not None else "")
+                pregunta = (
+                    f"Proveedor '{proveedor}'.\n\n"
+                    f"Se van a actualizar {total} productos, incluidos los {n} atípicos."
+                    f"{texto_dolar_t}\n\n"
+                    "Antes de modificar el archivo real se crea un backup.\n\n¿Confirmás?"
+                )
+            else:
+                texto_dolar_m = (f"\nEl dólar {dolar} se asigna solo a esos {total - n} productos."
+                                 if dolar is not None else "")
+                pregunta = (
+                    f"Proveedor '{proveedor}'.\n\n"
+                    f"Se van a actualizar {total - n} productos.\n"
+                    f"Se omiten {n} atípicos: no reciben ningún cambio (ni precio, ni fecha, "
+                    f"ni dólar).{texto_dolar_m}\n\n"
+                    "Antes de modificar el archivo real se crea un backup.\n\n¿Confirmás?"
+                )
+            if not messagebox.askyesno("Confirmar cambios reales", pregunta):
                 self._ap_restaurar_botones()
                 return
+
+            ruta_omitir = None
+            if modo == "sin_atipicos":
+                try:
+                    ruta_omitir = self._ap_guardar_lista_omitir(previa["marcados"])
+                except OSError as e:
+                    messagebox.showerror("No se pudo preparar la lista de atípicos", str(e))
+                    self._ap_restaurar_botones()
+                    return
+
             self.config_interfaz["proveedor"] = proveedor
             guardar_config(self.config_interfaz)
             cmd = self._ap_armar_comando(proveedor, dolar, execute=True)
+            if ruta_omitir is not None:
+                cmd += ["--omitir-atipicos", str(ruta_omitir)]
             detalle = f"proveedor {proveedor}" + (f", dólar {dolar}" if dolar is not None else "")
+            if modo == "sin_atipicos":
+                detalle += f", sin atípicos ({n} omitidos)"
+            self.tabla_ap["proveedor_corrida"] = proveedor
+
+            def al_terminar(codigo):
+                if ruta_omitir is not None:
+                    try:
+                        ruta_omitir.unlink()
+                    except OSError:
+                        pass
+                texto_listo = "Cambios aplicados correctamente."
+                if modo == "sin_atipicos" and codigo == 0:
+                    resumen = self.tabla_ap.get("resumen") or {}
+                    omitidos = resumen.get("omitidos", n)
+                    actualizados = resumen.get("actualizados", total - n)
+                    texto_listo += (
+                        f"\n\nSe actualizaron {actualizados} productos. "
+                        f"Quedaron {omitidos} atípicos sin actualizar; siguen en el panel "
+                        "para revisarlos o exportarlos."
+                    )
+                    if self._existe(self.tabla_ap["estado"]):
+                        self.tabla_ap["estado"].configure(
+                            text=f"{omitidos} atípicos omitidos: quedaron sin actualizar."
+                        )
+                self._al_terminar_ejecucion(
+                    codigo, self.texto_ap, botones, self._ap_restaurar_botones,
+                    "actualizar precios", detalle, texto_listo=texto_listo,
+                )
+
+            # conservar_tabla: la lista de la vista previa sigue visible
+            # mientras se aplica, y se reemplaza por la de la corrida real
+            # (que incluye también los omitidos).
             self._ejecutar_comando_async(
                 cmd, self.texto_ap, botones, tabla=self.tabla_ap, limpiar_salida=False,
-                on_finish=lambda codigo: self._al_terminar_ejecucion(
-                    codigo, self.texto_ap, botones, self._ap_restaurar_botones,
-                    "actualizar precios", detalle,
-                ),
+                conservar_tabla=True, on_finish=al_terminar,
             )
 
         self._bajar_antes_de_confirmar(
             self.texto_ap, botones, self._ap_restaurar_botones, invalidar, aplicar
         )
+
+    @staticmethod
+    def _ap_guardar_lista_omitir(marcados):
+        """Escribe la lista de marcados (hoja, fila, código) en un JSON
+        temporal para --omitir-atipicos. Se borra al terminar la corrida."""
+        import tempfile
+        descriptor, ruta = tempfile.mkstemp(prefix="omitir_atipicos_", suffix=".json")
+        with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+            json.dump(marcados, f, ensure_ascii=False)
+        return Path(ruta)
 
     # ------------------------------------------------------------------
     # Pantalla: asignar dólar
@@ -2011,10 +2230,13 @@ class InterfazGiroVivo:
             "estado": etiqueta_estado,
         }
 
-    def _reiniciar_tabla_items(self, widgets):
+    def _reiniciar_tabla_items(self, widgets, conservar=False):
         """Limpia la tabla y muestra un estado de 'esperando resultado' al
         arrancar una corrida nueva, para no dejar la tabla de la corrida
         anterior a la vista mientras corre la nueva."""
+        if widgets.get("es_panel"):
+            self._panel_reiniciar(widgets, conservar)
+            return
         widgets["tabla"].delete(*widgets["tabla"].get_children())
         widgets["marco_tabla"].pack_forget()
         widgets["estado"].configure(text="Corriendo… esperando el resultado de esta corrida.")
@@ -2025,6 +2247,9 @@ class InterfazGiroVivo:
         valor_anterior/valor_nuevo/motivo) recibida en el bloque JSON de la
         corrida. Lista vacía -> mensaje 'Sin observaciones', nunca una tabla
         vacía."""
+        if widgets.get("es_panel"):
+            self._panel_llenar(widgets, items)
+            return
         widgets["tabla"].delete(*widgets["tabla"].get_children())
         widgets["estado"].pack_forget()
         widgets["marco_tabla"].pack_forget()
@@ -2046,6 +2271,240 @@ class InterfazGiroVivo:
         widgets["marco_tabla"].pack(fill="x")
         widgets["tabla"].pack(side="left", fill="both", expand=True)
         widgets["scroll"].pack(side="right", fill="y")
+
+    # ------------------------------------------------------------------
+    # Panel lateral de ítems marcados (pantalla Actualizar precios)
+    # ------------------------------------------------------------------
+    def _crear_panel_items_marcados(self, padre):
+        """Panel a todo el alto con contador, botón 'Exportar a Excel' y la
+        tabla de ítems marcados (scroll vertical y horizontal, orden por
+        columna). Devuelve el diccionario de widgets/estado que usan
+        _reiniciar_tabla_items() y _llenar_tabla_items()."""
+        padre.columnconfigure(0, weight=1)
+        padre.rowconfigure(2, weight=1)
+
+        cabecera = ttk.Frame(padre)
+        cabecera.grid(row=0, column=0, sticky="ew", padx=(8, 0), pady=(4, 0))
+        etiqueta_contador = ttk.Label(
+            cabecera, text="0 ítems marcados", font=("Segoe UI", 11, "bold")
+        )
+        etiqueta_contador.pack(side="left")
+        boton_exportar = ttk.Button(
+            cabecera, text="Exportar a Excel", style="Normal.TButton", state="disabled",
+        )
+        boton_exportar.pack(side="right")
+
+        etiqueta_estado = ttk.Label(
+            padre, text="Todavía no hay resultados.", style="Subtitulo.TLabel"
+        )
+        etiqueta_estado.grid(row=1, column=0, sticky="w", padx=(8, 0), pady=(0, 4))
+
+        marco_tabla = ttk.Frame(padre)
+        marco_tabla.grid(row=2, column=0, sticky="nsew", padx=(8, 0))
+        marco_tabla.columnconfigure(0, weight=1)
+        marco_tabla.rowconfigure(0, weight=1)
+        tabla = ttk.Treeview(
+            marco_tabla, columns=[c[0] for c in COLUMNAS_ITEMS_MARCADOS], show="headings",
+            style="Atipicos.Treeview", selectmode="browse",
+        )
+        scroll_v = ttk.Scrollbar(marco_tabla, orient="vertical", command=tabla.yview)
+        scroll_h = ttk.Scrollbar(marco_tabla, orient="horizontal", command=tabla.xview)
+        tabla.configure(yscrollcommand=scroll_v.set, xscrollcommand=scroll_h.set)
+        tabla.grid(row=0, column=0, sticky="nsew")
+        scroll_v.grid(row=0, column=1, sticky="ns")
+        scroll_h.grid(row=1, column=0, sticky="ew")
+
+        panel = {
+            "es_panel": True,
+            "tabla": tabla,
+            "contador": etiqueta_contador,
+            "estado": etiqueta_estado,
+            "exportar": boton_exportar,
+            "items": [],
+            "orden": (None, False),  # (clave de columna, descendente)
+            "proveedor_corrida": "",
+            "recibido": False,  # ¿llegó la lista de la corrida en curso?
+            "resumen": None,  # productos / actualizados / omitidos de la corrida
+        }
+        for clave, titulo, ancho, anclaje, _tipo in COLUMNAS_ITEMS_MARCADOS:
+            tabla.heading(clave, text=titulo, command=lambda c=clave: self._panel_ordenar(panel, c))
+            tabla.column(clave, width=ancho, minwidth=50, anchor=anclaje, stretch=False)
+        boton_exportar.configure(command=lambda: self._panel_exportar(panel))
+        return panel
+
+    @staticmethod
+    def _a_numero(valor):
+        """float si el valor es numérico (o texto numérico); si no, None."""
+        if isinstance(valor, bool):
+            return None
+        if isinstance(valor, (int, float)):
+            return float(valor)
+        try:
+            return float(str(valor).strip().replace(",", "."))
+        except (TypeError, ValueError):
+            return None
+
+    def _valor_columna_item(self, clave, item):
+        """Valor crudo (para ordenar y exportar) de una columna del panel."""
+        origen = {
+            "hoja": "hoja", "fila": "fila", "codigo": "codigo", "producto": "producto",
+            "anterior": "valor_anterior", "nuevo": "valor_nuevo",
+            "variacion": "variacion_pct", "motivo": "motivo",
+        }[clave]
+        valor = item.get(origen)
+        tipo = next(c[4] for c in COLUMNAS_ITEMS_MARCADOS if c[0] == clave)
+        if tipo == "numero":
+            numero = self._a_numero(valor)
+            if numero is not None:
+                return numero
+            return None if valor in (None, "") else str(valor)
+        return "" if valor is None else str(valor)
+
+    def _texto_celda_item(self, clave, item):
+        valor = self._valor_columna_item(clave, item)
+        if valor is None:
+            return ""
+        if clave == "fila":
+            return str(int(valor)) if isinstance(valor, float) else str(valor)
+        if clave in ("anterior", "nuevo") and isinstance(valor, float):
+            return f"{valor:.2f}"
+        if clave == "variacion" and isinstance(valor, float):
+            return f"{valor:+.1f} %"
+        return str(valor)
+
+    def _panel_items_ordenados(self, panel):
+        """Índices de panel['items'] en el orden en que se muestran. Los
+        numéricos ordenan como número; los vacíos o no numéricos van siempre
+        al final."""
+        indices = list(range(len(panel["items"])))
+        clave, descendente = panel["orden"]
+        if clave is None:
+            return indices
+        tipo = next(c[4] for c in COLUMNAS_ITEMS_MARCADOS if c[0] == clave)
+        valores = {i: self._valor_columna_item(clave, panel["items"][i]) for i in indices}
+        if tipo == "numero":
+            con_valor = [i for i in indices if isinstance(valores[i], float)]
+            sin_valor = [i for i in indices if not isinstance(valores[i], float)]
+            con_valor.sort(key=lambda i: valores[i], reverse=descendente)
+        else:
+            con_valor = sorted(indices, key=lambda i: valores[i].casefold(), reverse=descendente)
+            sin_valor = []
+        return con_valor + sin_valor
+
+    def _panel_dibujar(self, panel):
+        tabla = panel["tabla"]
+        tabla.delete(*tabla.get_children())
+        for i in self._panel_items_ordenados(panel):
+            tabla.insert("", tk.END, iid=str(i), values=tuple(
+                self._texto_celda_item(c[0], panel["items"][i]) for c in COLUMNAS_ITEMS_MARCADOS
+            ))
+        clave_orden, descendente = panel["orden"]
+        for clave, titulo, *_ in COLUMNAS_ITEMS_MARCADOS:
+            flecha = (" ▼" if descendente else " ▲") if clave == clave_orden else ""
+            tabla.heading(clave, text=titulo + flecha)
+
+    def _panel_ordenar(self, panel, clave):
+        actual, descendente = panel["orden"]
+        panel["orden"] = (clave, not descendente if actual == clave else False)
+        self._panel_dibujar(panel)
+
+    def _panel_actualizar_contador(self, panel):
+        n = len(panel["items"])
+        panel["contador"].configure(text=f"{n} ítem marcado" if n == 1 else f"{n} ítems marcados")
+        panel["exportar"].configure(state="normal" if n else "disabled")
+
+    def _panel_reiniciar(self, panel, conservar):
+        """Al arrancar una corrida. Con conservar=True (Confirmar y aplicar)
+        la lista de la vista previa sigue visible hasta que llegue la nueva."""
+        if not self._existe(panel["tabla"]):
+            return
+        panel["recibido"] = False
+        panel["resumen"] = None
+        if conservar and panel["items"]:
+            panel["estado"].configure(
+                text="Aplicando… se muestra la lista de la vista previa hasta tener la nueva."
+            )
+            return
+        panel["items"] = []
+        self._panel_dibujar(panel)
+        self._panel_actualizar_contador(panel)
+        panel["estado"].configure(text="Corriendo… esperando el resultado de esta corrida.")
+
+    def _panel_llenar(self, panel, items):
+        if not self._existe(panel["tabla"]):
+            return
+        panel["recibido"] = True
+        panel["items"] = [dict(it) for it in items if isinstance(it, dict)]
+        self._panel_dibujar(panel)
+        self._panel_actualizar_contador(panel)
+        panel["estado"].configure(
+            text="Hacé clic en un encabezado para ordenar." if panel["items"]
+            else "Sin observaciones."
+        )
+
+    def _panel_fin_corrida(self, panel):
+        """Si la corrida terminó sin emitir su lista (por ejemplo, abortó
+        antes), la lista que había queda a la vista y se aclara."""
+        if not self._existe(panel["tabla"]) or panel["recibido"]:
+            return
+        panel["estado"].configure(
+            text="La corrida terminó sin devolver una lista nueva."
+            + (" Se conserva la anterior." if panel["items"] else "")
+        )
+
+    def _panel_exportar(self, panel):
+        """Guarda los ítems marcados (en el orden que se ven) en un .xlsx
+        NUEVO e independiente. No abre ni toca el libro de precios."""
+        orden = self._panel_items_ordenados(panel)
+        if not orden:
+            return
+        proveedor = re.sub(r"[^\w\-]+", "_", panel.get("proveedor_corrida") or "").strip("_")
+        sugerido = f"atipicos_{proveedor or 'proveedor'}_{datetime.date.today():%Y-%m-%d}.xlsx"
+        ruta = filedialog.asksaveasfilename(
+            parent=self.root, title="Exportar ítems marcados a Excel", defaultextension=".xlsx",
+            filetypes=[("Libro de Excel", "*.xlsx")], initialfile=sugerido,
+        )
+        if not ruta:
+            return
+        ruta = Path(ruta)
+        try:
+            if ruta.resolve() == ARCHIVO_EXCEL_PRINCIPAL.resolve():
+                messagebox.showerror(
+                    "Destino no permitido",
+                    "No se puede exportar sobre la lista de precios. Elegí otro nombre o carpeta.",
+                )
+                return
+            from openpyxl import Workbook
+            from openpyxl.styles import Font
+
+            libro = Workbook()
+            hoja = libro.active
+            hoja.title = "Atípicos"
+            hoja.append([c[1] for c in COLUMNAS_ITEMS_MARCADOS])
+            for celda in hoja[1]:
+                celda.font = Font(bold=True)
+            for i in orden:
+                fila_datos = [
+                    self._valor_columna_item(c[0], panel["items"][i])
+                    for c in COLUMNAS_ITEMS_MARCADOS
+                ]
+                if isinstance(fila_datos[1], float) and fila_datos[1].is_integer():
+                    fila_datos[1] = int(fila_datos[1])  # Fila como entero
+                hoja.append(fila_datos)
+            formatos = {"anterior": "#,##0.00", "nuevo": "#,##0.00", "variacion": "0.0", "fila": "0"}
+            for pos, (clave, _t, ancho, _a, _tipo) in enumerate(COLUMNAS_ITEMS_MARCADOS, start=1):
+                letra = hoja.cell(row=1, column=pos).column_letter
+                hoja.column_dimensions[letra].width = max(10, ancho // 7)
+                if clave in formatos:
+                    for fila in range(2, hoja.max_row + 1):
+                        hoja.cell(row=fila, column=pos).number_format = formatos[clave]
+            hoja.freeze_panes = "A2"
+            hoja.auto_filter.ref = hoja.dimensions
+            libro.save(str(ruta))
+        except Exception as e:
+            messagebox.showerror("No se pudo exportar", f"{type(e).__name__}: {e}")
+            return
+        messagebox.showinfo("Exportación terminada", f"Se guardó el archivo:\n{ruta}")
 
     @staticmethod
     def _existe(widget):
@@ -2391,14 +2850,14 @@ class InterfazGiroVivo:
     # Ejecución de comandos en segundo plano (no congela la ventana)
     # ------------------------------------------------------------------
     def _ejecutar_comando_async(self, cmd, widget_texto, botones, tabla=None, on_finish=None,
-                                limpiar_salida=True):
+                                limpiar_salida=True, conservar_tabla=False):
         if self.proceso_en_curso or self.sync_en_curso:
             return
         self.proceso_en_curso = True
         for b in botones:
             b.configure(state="disabled")
         if tabla is not None:
-            self._reiniciar_tabla_items(tabla)
+            self._reiniciar_tabla_items(tabla, conservar=conservar_tabla)
 
         # limpiar_salida=False cuando la sincronización previa ya escribió
         # su resultado en el cuadro y no hay que borrarlo.
@@ -2441,6 +2900,14 @@ class InterfazGiroVivo:
                                     items = []
                                 self._llenar_tabla_items(tabla, items)
                             continue  # no se muestra el JSON crudo en el cuadro de texto
+                        coincidencia = PATRON_RESUMEN_JSON.search(dato)
+                        if coincidencia:
+                            if tabla is not None and tabla.get("es_panel"):
+                                try:
+                                    tabla["resumen"] = json.loads(coincidencia.group(1))
+                                except json.JSONDecodeError:
+                                    tabla["resumen"] = None
+                            continue
 
                         etiqueta = None
                         if "ERROR" in dato.upper():
@@ -2451,12 +2918,16 @@ class InterfazGiroVivo:
                         widget_texto.see(tk.END)
                     elif tipo == "fin":
                         self._finalizar_proceso(botones)
+                        if tabla is not None and tabla.get("es_panel"):
+                            self._panel_fin_corrida(tabla)
                         if on_finish:
                             on_finish(dato)
                         return
                     elif tipo == "excepcion":
                         widget_texto.insert(tk.END, f"\nERROR al ejecutar: {dato}\n", "error")
                         self._finalizar_proceso(botones)
+                        if tabla is not None and tabla.get("es_panel"):
+                            self._panel_fin_corrida(tabla)
                         return
             except queue.Empty:
                 pass

@@ -38,6 +38,16 @@ Este archivo aplica a **todos los proveedores** y a **ambos tipos de prompt** (a
 - Cada `NOTAS.md` declara en `## Parámetros` la línea `marcas:` (valores de la columna `Marca` que trae ese proveedor, separados por coma).
 - `NoActualizados`: se regenera en cada ejecución real de Tipo 1 con las filas del Excel de esas marcas que no recibieron precio, con su motivo. Nunca incluye códigos de Hoja1. Es hoja de informe (como la columna E de Hoja1): no se registra en `RegistroCambios`, tiene los encabezados en la fila 4 y todos los scripts la excluyen por nombre.
 
+## Pantalla "Actualizar precios": ítems marcados y aplicación
+- **Panel de ítems marcados para revisión** (a la derecha, a toda la altura, borde redimensionable): columnas `Hoja`, `Fila`, `Código`, `Producto`, `Anterior`, `Nuevo`, `Variación %`, `Motivo`; se ordena por columna (los números ordenan como número) y muestra "N ítems marcados". Los datos salen de la misma lista de marcados de `ia_revision.py` (no se recalculan con otra lógica). El botón "Exportar a Excel" genera un `.xlsx` nuevo e independiente (números como números) y nunca puede apuntar al Excel de precios. El panel sigue visible y exportable después de la vista previa y después de aplicar.
+- **"Confirmar y aplicar" y los botones nuevos recalculan todo desde el archivo**: no reutilizan la vista previa. Siguen vigentes el flujo obligatorio de 3 fases y las reglas fijas (backup con timestamp, columnas por encabezado, `RegistroCambios` con una fila por celda y verificación de conteo, hoja `Marcas Actualización Dinámica` intacta, la vista previa nunca escribe).
+- **Sin marcados:** botón único "Confirmar y aplicar". **Con marcados** (N atípicos, M normales) lo reemplazan dos botones:
+  - "Aplicar todo (incluye N atípicos)": comportamiento anterior.
+  - "Aplicar solo sin atípicos (M)": los marcados no reciben cambios de ningún tipo (ni `PrecioConIVA`, ni `FechaActualizacion`, ni `DolarReferencia`) ni generan filas en `RegistroCambios`. El dólar, si se completó, se asigna solo a las filas actualizadas.
+- Los botones solo se habilitan tras una vista previa válida. Si cambia el proveedor o el valor dólar después de la vista previa, se invalidan hasta repetirla. Antes de ejecutar se muestra un cuadro de confirmación cancelable (productos a actualizar, omitidos y aviso de backup).
+- **`actualizar_precios.py --omitir-atipicos <lista.json>`:** recibe la lista de marcados de la vista previa (hoja + fila + código). **Protección:** si no coincide con los marcados calculados en la corrida (el archivo o Hoja1 cambiaron), el script aborta sin backup y sin escribir y pide repetir la vista previa; una lista vacía o inválida también aborta.
+- Los omitidos se agregan a `NoActualizados` con el motivo "Atípico omitido" (mismo filtro de marca que esa hoja; constante `MOTIVO_ATIPICO_OMITIDO` en `scripts/actualizado_segun.py`) y al terminar se informa cuántos quedaron sin actualizar.
+
 ## Columnas dentro de las tablas
 - **Toda columna que se agregue a una hoja de destino tiene que quedar dentro de la tabla (`Table_N`) de esa hoja.** Si queda afuera, al ordenar en Excel sus valores no se mueven con las filas, y no toma el estilo del encabezado (en Bicicletas MTB queda blanco sobre blanco).
 - Las columnas se agregan siempre al final (nunca en el medio) y la tabla se amplía editando su XML con `scripts/tablas_xml.py` (no con openpyxl). Cada tabla ampliada se registra como `Estructura` (`Columna` = `Tabla <nombre>`, ref anterior → nueva).
@@ -93,7 +103,7 @@ ListaPreciosGiroVivo/
 │   └── <proveedor>/
 │       └── NOTAS.md
 └── scripts/
-    ├── actualizar_precios.py   (Tipo 1 — precios por match de códigos; con --dolar opcional también escribe DolarReferencia en las filas actualizadas)
+    ├── actualizar_precios.py   (Tipo 1 — precios por match de códigos; con --dolar opcional también escribe DolarReferencia en las filas actualizadas; con --omitir-atipicos no toca los ítems marcados indicados)
     ├── asignar_dolar.py        (Tipo 2 — asigna DolarReferencia + fecha, NO recalcula precios)
     ├── actualizar_precio_dolar.py (Tipo 4 — recalcula PrecioConIVA = precio ÷ DolarReferencia actual × dólar nuevo)
     ├── actualizar_fecha.py     (Tipo 3 — solo FechaActualizacion)
