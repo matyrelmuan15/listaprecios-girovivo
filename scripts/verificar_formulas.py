@@ -26,7 +26,9 @@ Además, en cada corrida (simulación o ejecución) hace un control de SOLO
 LECTURA de la hoja "Marcas Actualización Dinámica": toma la capacidad de los
 rangos de J1, A2 y E3 y avisa si las filas de las tablas, las marcas con fecha
 o los productos desactualizados superan el 90 %, o si alguna de las 6
-fórmulas perdió el envoltorio EXPAND(TAKE(. No escribe nada.
+fórmulas perdió el envoltorio EXPAND(TAKE(. No escribe nada. Si la hoja no
+existe (se puede eliminar con eliminar_hoja.py), el control se omite sin
+mostrar avisos.
 
 USO
     python verificar_formulas.py              (simulación y pregunta si aplicar)
@@ -116,13 +118,12 @@ def controlar_marcas(wb):
     from datetime import date
     from openpyxl.worksheet.formula import ArrayFormula
 
+    # Si la hoja no existe (se eliminó del libro con eliminar_hoja.py), no
+    # hay nada que controlar: no se muestra ningún aviso.
+    if HOJA_MARCAS not in wb.sheetnames:
+        return []
     print("\n--- Control de capacidad: hoja Marcas (solo lectura) ---")
     avisos = []
-    if HOJA_MARCAS not in wb.sheetnames:
-        avisos.append(f"No existe la hoja '{HOJA_MARCAS}'.")
-        for a in avisos:
-            print(f"  AVISO: {a}")
-        return avisos
     ws = wb[HOJA_MARCAS]
 
     # 1) Fórmulas maestras: matriciales y con EXPAND(TAKE(

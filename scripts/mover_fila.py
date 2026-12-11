@@ -534,10 +534,13 @@ def correr(archivo, hoja_o, hoja_d, nombre, dux, execute):
     if tx.sha(archivo.read_bytes()) != tx.sha(salida.read_bytes()):
         raise Abortar(f"el archivo guardado no coincide con el verificado. Restaurá el backup: {backup}")
     with zipfile.ZipFile(backup) as zb, zipfile.ZipFile(archivo) as zr:
-        parte_m = tx.mapa_partes(zb)[tx.HOJA_MARCAS]["parte"]
-        igual = zb.read(parte_m) == zr.read(parte_m)
+        parte_m = tx.mapa_partes(zb).get(tx.HOJA_MARCAS, {}).get("parte")  # None si se eliminó
+        igual = parte_m is None or zb.read(parte_m) == zr.read(parte_m)
     print(f"Archivo reemplazado: {archivo}")
-    print(f"Marcas idéntica byte a byte contra el backup: {'sí' if igual else 'NO'}")
+    if parte_m is None:
+        print("Hoja Marcas: no existe en el libro (sin control byte a byte).")
+    else:
+        print(f"Marcas idéntica byte a byte contra el backup: {'sí' if igual else 'NO'}")
     print(f"Filas agregadas a {registro.HOJA_REGISTRO}: {len(filas_reg)} ({desde}-{hasta})")
 
 

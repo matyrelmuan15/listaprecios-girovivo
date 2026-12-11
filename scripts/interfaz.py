@@ -82,6 +82,9 @@ from actualizar_precios import (  # noqa: E402
 from dolar import parse_dolar, validar_dolar  # noqa: E402
 from asignar_dolar import ARCHIVO_PATH as ARCHIVO_DOLAR, listar_marcas  # noqa: E402
 from ia_revision import MARCADOR_ITEMS_JSON_FIN, MARCADOR_ITEMS_JSON_INICIO  # noqa: E402
+from actualizar_precio_individual import (  # noqa: E402
+    MARCADOR_INDIVIDUAL_JSON_FIN, MARCADOR_INDIVIDUAL_JSON_INICIO,
+)
 from sincronizar_git import (  # noqa: E402
     ResultadoSync, armar_texto_subida, bajar_cambios, describir_estado,
     describir_estado_detalle, listar_pendientes_subida, mensaje_commit, subir_cambios,
@@ -105,6 +108,9 @@ PATRON_ITEMS_JSON = re.compile(
 )
 PATRON_RESUMEN_JSON = re.compile(
     re.escape(MARCADOR_RESUMEN_JSON_INICIO) + r"(.*)" + re.escape(MARCADOR_RESUMEN_JSON_FIN)
+)
+PATRON_INDIVIDUAL_JSON = re.compile(
+    re.escape(MARCADOR_INDIVIDUAL_JSON_INICIO) + r"(.*)" + re.escape(MARCADOR_INDIVIDUAL_JSON_FIN)
 )
 
 
@@ -324,6 +330,96 @@ class DialogoSubida(tk.Toplevel):
             pass  # sin grab sigue siendo transient; el resultado por defecto es Cancelar
         dialogo.wait_window(dialogo)
         return dialogo.confirmado
+
+
+class DialogoElegirFila(tk.Toplevel):
+    """Cuadro modal para 'Actualizar un solo producto' cuando el código está
+    en más de una fila. Muestra hoja, fila, producto, marca y precio actual.
+    Uso: DialogoElegirFila.preguntar(root, codigo, coincidencias) -> 'Hoja:fila'
+    de la fila elegida, o None si se canceló."""
+
+    def __init__(self, padre, codigo, coincidencias):
+        super().__init__(padre)
+        self.elegida = None
+        self._claves = {}
+        self.title("Elegí qué fila actualizar")
+        self.configure(bg=COLOR_FONDO)
+        self.transient(padre)
+        if ICONO_PATH.exists():
+            try:
+                self.iconbitmap(str(ICONO_PATH))
+            except tk.TclError:
+                pass
+
+        marco = tk.Frame(self, bg=COLOR_FONDO, padx=22, pady=18)
+        marco.pack(fill="both", expand=True)
+        tk.Label(
+            marco, text=f"Este código está en {len(coincidencias)} filas: elegí cuál actualizar.",
+            bg=COLOR_FONDO, fg=COLOR_TEXTO, font=FUENTE_BOTON_GRANDE, anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            marco, text=f"Código: {codigo}", bg=COLOR_FONDO, fg=COLOR_TEXTO_SECUNDARIO,
+            font=FUENTE_BASE, anchor="w",
+        ).pack(fill="x", pady=(0, 10))
+
+        columnas = (("hoja", "Hoja", 130), ("fila", "Fila", 50), ("producto", "Producto", 280),
+                    ("marca", "Marca", 100), ("precio", "Precio actual", 100))
+        self.tabla = ttk.Treeview(
+            marco, columns=[c[0] for c in columnas], show="headings",
+            height=min(max(len(coincidencias), 3), 10), selectmode="browse",
+        )
+        for clave, titulo, ancho in columnas:
+            self.tabla.heading(clave, text=titulo)
+            self.tabla.column(clave, width=ancho, anchor="e" if clave in ("fila", "precio") else "w")
+        for c in coincidencias:
+            iid = self.tabla.insert("", "end", values=(
+                c.get("hoja"), c.get("fila"), c.get("producto") or "", c.get("marca") or "",
+                c.get("precio_actual") if c.get("precio_actual") is not None else "",
+            ))
+            self._claves[iid] = f"{c.get('hoja')}:{c.get('fila')}"
+        self.tabla.pack(fill="both", expand=True)
+        self.tabla.bind("<Double-1>", lambda e: self._elegir())
+
+        botones = tk.Frame(marco, bg=COLOR_FONDO)
+        botones.pack(fill="x", pady=(14, 0))
+        self.btn_cancelar = ttk.Button(botones, text="Cancelar", style="Normal.TButton",
+                                       command=self._cancelar)
+        self.btn_cancelar.pack(side="right")
+        self.btn_elegir = ttk.Button(botones, text="Elegir esta fila", style="Acento.TButton",
+                                     command=self._elegir)
+        self.btn_elegir.pack(side="right", padx=(0, 10))
+        self.bind("<Escape>", lambda e: self._cancelar())
+        self.protocol("WM_DELETE_WINDOW", self._cancelar)
+
+        self.update_idletasks()
+        x = padre.winfo_rootx() + max(0, (padre.winfo_width() - self.winfo_reqwidth()) // 2)
+        y = padre.winfo_rooty() + max(0, (padre.winfo_height() - self.winfo_reqheight()) // 3)
+        self.geometry(f"+{x}+{y}")
+        self.tabla.focus_set()
+
+    def _elegir(self):
+        seleccion = self.tabla.selection()
+        if not seleccion:
+            messagebox.showinfo("Elegí una fila", "Seleccioná la fila que querés actualizar.",
+                                parent=self)
+            return
+        self.elegida = self._claves[seleccion[0]]
+        self.destroy()
+
+    def _cancelar(self):
+        self.elegida = None
+        self.destroy()
+
+    @classmethod
+    def preguntar(cls, padre, codigo, coincidencias):
+        dialogo = cls(padre, codigo, coincidencias)
+        try:
+            dialogo.wait_visibility()
+            dialogo.grab_set()
+        except tk.TclError:
+            pass
+        dialogo.wait_window(dialogo)
+        return dialogo.elegida
 
 
 class InterfazGiroVivo:
@@ -888,6 +984,8 @@ class InterfazGiroVivo:
         # y cantidad de productos. None = no hay vista previa válida.
         self.ap_preview = None
 
+        self._construir_recuadro_individual(lado_izquierdo)
+
         self.texto_ap = self._crear_area_salida(lado_izquierdo)
         self.tabla_ap = self._crear_panel_items_marcados(lado_derecho)
         marco.after(60, lambda: self._ubicar_divisor(divisor))
@@ -957,14 +1055,17 @@ class InterfazGiroVivo:
             self.btn_ap_sin_atipicos.pack_forget()
             self.btn_ap_confirmar.pack(side="left")
             self.btn_ap_confirmar.configure(state="normal" if listo else "disabled")
+        self._ind_actualizar_botones()
 
     def _ap_firma_actual(self):
         return (self.var_proveedor.get().strip(), self.var_dolar_ap.get().strip())
 
-    def _ap_dolar_validado(self):
+    def _ap_dolar_validado(self, variable=None):
         """Devuelve (ok, dolar). dolar es None si el campo está vacío, o el
-        valor normalizado con punto decimal. Si es inválido muestra el error."""
-        texto = self.var_dolar_ap.get().strip()
+        valor normalizado con punto decimal. Si es inválido muestra el error.
+        Sin argumento lee el dólar de la actualización masiva; el recuadro de
+        un solo producto pasa el suyo."""
+        texto = (variable or self.var_dolar_ap).get().strip()
         if not texto:
             return True, None
         try:
@@ -983,8 +1084,10 @@ class InterfazGiroVivo:
         return cmd
 
     def _ap_botones(self):
+        # Incluye los del recuadro de un solo producto: mientras corre algo,
+        # todo queda bloqueado.
         return [self.btn_ap_preview, self.btn_ap_confirmar, self.btn_ap_todo,
-                self.btn_ap_sin_atipicos]
+                self.btn_ap_sin_atipicos, self.btn_ind_preview, self.btn_ind_confirmar]
 
     def _ap_correr_preview(self):
         proveedor = self.var_proveedor.get().strip()
@@ -1166,6 +1269,240 @@ class InterfazGiroVivo:
         with os.fdopen(descriptor, "w", encoding="utf-8") as f:
             json.dump(marcados, f, ensure_ascii=False)
         return Path(ruta)
+
+    # ------------------------------------------------------------------
+    # Recuadro "Actualizar un solo producto" (dentro de Actualizar precios)
+    # ------------------------------------------------------------------
+    def _construir_recuadro_individual(self, padre):
+        """Recuadro propio, con variables propias SIN los traces de la
+        actualización masiva: usarlo no invalida su vista previa. Solo lee
+        el proveedor elegido arriba (var_proveedor)."""
+        recuadro = ttk.LabelFrame(padre, text="Actualizar un solo producto", padding=(10, 6))
+        recuadro.pack(fill="x", pady=(2, 8))
+
+        self.var_ind_codigo = tk.StringVar()
+        self.var_ind_precio = tk.StringVar()
+        self.var_ind_dolar = tk.StringVar()
+        campos = ttk.Frame(recuadro)
+        campos.pack(fill="x")
+        for columna, (texto, variable, ancho) in enumerate((
+            ("Código de factura:", self.var_ind_codigo, 16),
+            ("Precio de lista:", self.var_ind_precio, 12),
+            ("Dólar (opcional):", self.var_ind_dolar, 10),
+        )):
+            ttk.Label(campos, text=texto).grid(row=0, column=columna, sticky="w", padx=(0, 8))
+            ttk.Entry(campos, textvariable=variable, width=ancho).grid(
+                row=1, column=columna, sticky="w", padx=(0, 8)
+            )
+
+        fila = ttk.Frame(recuadro)
+        fila.pack(fill="x", pady=(8, 0))
+        self.btn_ind_preview = ttk.Button(
+            fila, text="Vista previa", style="Normal.TButton",
+            command=self._ind_correr_preview,
+        )
+        self.btn_ind_preview.pack(side="left", padx=(0, 8))
+        self.btn_ind_confirmar = ttk.Button(
+            fila, text="Confirmar y aplicar", style="Acento.TButton",
+            command=self._ind_correr_confirmar, state="disabled",
+        )
+        self.btn_ind_confirmar.pack(side="left")
+        ttk.Label(
+            recuadro,
+            text=("Usa el proveedor elegido arriba y su fórmula. Se busca solo por código de "
+                  "factura. Cargá el precio de lista como lo pegarías en Hoja1."),
+            style="Subtitulo.TLabel", wraplength=440, justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+
+        # Datos de la última vista previa individual válida y fila elegida
+        # (cuando el código está en varias). None = no hay vista previa válida.
+        self.ind_preview = None
+        self.ind_elegir = None
+        self.ind_json = None
+        self.var_proveedor.trace_add("write", self._ind_al_cambiar_parametro)
+        self.var_ind_precio.trace_add("write", self._ind_al_cambiar_parametro)
+        self.var_ind_dolar.trace_add("write", self._ind_al_cambiar_parametro)
+        self.var_ind_codigo.trace_add("write", self._ind_al_cambiar_codigo)
+
+    def _ind_al_cambiar_parametro(self, *_):
+        self.ind_preview = None
+        if not (self.proceso_en_curso or self.sync_en_curso):
+            self._ind_actualizar_botones()
+
+    def _ind_al_cambiar_codigo(self, *_):
+        self.ind_elegir = None  # otra búsqueda: la fila elegida ya no vale
+        self._ind_al_cambiar_parametro()
+
+    def _ind_firma_actual(self):
+        return (self.var_proveedor.get().strip(), self.var_ind_codigo.get().strip(),
+                self.var_ind_precio.get().strip(), self.var_ind_dolar.get().strip(),
+                self.ind_elegir)
+
+    def _ind_vigente(self):
+        return (self.ind_preview is not None
+                and self.ind_preview["firma"] == self._ind_firma_actual())
+
+    def _ind_actualizar_botones(self):
+        """'Confirmar y aplicar' solo con una vista previa individual válida
+        para los datos actuales. Se llama también desde la masiva, que
+        rehabilita todos los botones a ciegas al terminar."""
+        if not self._existe(getattr(self, "btn_ind_confirmar", None)):
+            return
+        self.btn_ind_preview.configure(state="normal")
+        self.btn_ind_confirmar.configure(state="normal" if self._ind_vigente() else "disabled")
+
+    def _ind_armar_comando(self, proveedor, codigo, precio, dolar, elegir, execute,
+                           confirmar_marca=False):
+        # Forma --opcion=valor: un precio o código que empiece con "-" no se
+        # confunde con otra opción.
+        cmd = [PYTHON, str(SCRIPT_DIR / "actualizar_precio_individual.py"), proveedor,
+               f"--codigo={codigo}", f"--precio={precio}"]
+        if dolar is not None:
+            cmd.append(f"--dolar={dolar}")
+        if elegir:
+            cmd.append(f"--elegir={elegir}")
+        if confirmar_marca:
+            cmd.append("--confirmar-marca")
+        if execute:
+            cmd.append("--execute")
+        return cmd
+
+    def _ind_correr_preview(self):
+        proveedor = self.var_proveedor.get().strip()
+        codigo = self.var_ind_codigo.get().strip()
+        precio = self.var_ind_precio.get().strip()
+        if not proveedor:
+            messagebox.showerror("Falta el proveedor", "Elegí un proveedor antes de continuar.")
+            return
+        if not codigo:
+            messagebox.showerror("Falta el código", "Ingresá el código de factura del producto.")
+            return
+        if not precio:
+            messagebox.showerror("Falta el precio", "Ingresá el precio de lista del proveedor.")
+            return
+        ok, _ = self._ap_dolar_validado(self.var_ind_dolar)
+        if not ok:
+            return
+        self.ind_elegir = None  # búsqueda nueva: si hay varias filas, se vuelve a pedir
+        self.ind_preview = None
+        self._ind_actualizar_botones()
+        botones = self._ap_botones()
+
+        def lanzar():
+            self._ind_lanzar_preview(botones, limpiar=False)
+
+        self._bajar_antes_de_preview(self.texto_ap, botones, lanzar)
+
+    def _ind_lanzar_preview(self, botones, limpiar):
+        proveedor = self.var_proveedor.get().strip()
+        ok, dolar = self._ap_dolar_validado(self.var_ind_dolar)
+        if not ok:
+            self._ap_restaurar_botones()
+            return
+        firma = self._ind_firma_actual()
+        cmd = self._ind_armar_comando(
+            proveedor, firma[1], firma[2], dolar, self.ind_elegir, execute=False,
+        )
+        self.ind_json = None
+        self._ejecutar_comando_async(
+            cmd, self.texto_ap, botones, limpiar_salida=limpiar,
+            on_finish=lambda codigo: self._ind_al_terminar_preview(codigo, firma, botones),
+        )
+
+    def _ind_al_terminar_preview(self, codigo, firma, botones):
+        # _finalizar_proceso() rehabilita los botones a ciegas: se corrige acá.
+        datos = self.ind_json
+        vigente = firma == self._ind_firma_actual()
+        estado = datos.get("estado") if isinstance(datos, dict) else None
+        if codigo == 0 and vigente and estado == "listo":
+            self.ind_preview = {"firma": firma, "datos": datos}
+        elif codigo == 0 and vigente and estado == "varias":
+            elegida = DialogoElegirFila.preguntar(
+                self.root, datos.get("codigo", firma[1]), datos.get("coincidencias") or [],
+            )
+            if elegida and firma == self._ind_firma_actual():
+                self.ind_elegir = elegida
+                self.texto_ap.insert(tk.END, f"\nFila elegida: {elegida}\n\n")
+                self._ind_lanzar_preview(botones, limpiar=False)
+                return
+            self.texto_ap.insert(tk.END, "\nNo se eligió ninguna fila: no se actualizó nada.\n",
+                                 "alerta")
+        self._ap_restaurar_botones()
+
+    def _ind_correr_confirmar(self):
+        if not self._ind_vigente():
+            messagebox.showerror(
+                "Falta la vista previa",
+                "Corré primero la vista previa con este mismo código, precio, dólar y proveedor.",
+            )
+            self._ind_actualizar_botones()
+            return
+        ok, dolar = self._ap_dolar_validado(self.var_ind_dolar)
+        if not ok:
+            return
+        previa = self.ind_preview
+        d = previa["datos"]
+        proveedor, codigo = previa["firma"][0], previa["firma"][1]
+        botones = self._ap_botones()
+
+        def invalidar():
+            self.ind_preview = None
+
+        def aplicar():
+            if self.ind_preview is not previa or not self._ind_vigente():
+                invalidar()
+                self._ap_restaurar_botones()
+                return
+            anterior, nuevo, pct = d.get("precio_anterior"), d.get("precio_nuevo"), d.get("variacion_pct")
+            texto_pct = f" ({pct:+.1f} %)" if isinstance(pct, (int, float)) else ""
+            pregunta = (
+                f"Producto: {d.get('producto')}\n"
+                f"Hoja {d.get('hoja')}, fila {d.get('fila')} (marca {d.get('marca')}).\n\n"
+                f"Precio: {anterior} → {nuevo}{texto_pct}\n"
+            )
+            if dolar is not None:
+                pregunta += f"Se asigna el dólar {dolar} a DolarReferencia.\n"
+            if d.get("atipico"):
+                pregunta += "\nAVISO: la variación es atípica. Revisá que el precio sea el correcto.\n"
+            pregunta += ("\nSe modifica el archivo real (con backup previo) y queda marcado "
+                         "como actualización manual.\n\n¿Confirmás?")
+            if not messagebox.askyesno("Confirmar cambio de un producto", pregunta):
+                self._ap_restaurar_botones()
+                return
+            confirmar_marca = False
+            if d.get("marca_fuera"):
+                if not messagebox.askyesno(
+                    "Marca fuera del proveedor",
+                    f"La marca de esta fila ({d.get('marca')}) no figura en el proveedor "
+                    f"elegido ({proveedor}): ¿querés continuar igual?",
+                ):
+                    self._ap_restaurar_botones()
+                    return
+                confirmar_marca = True
+
+            # Se aplica siempre sobre la fila vista en la vista previa.
+            elegir = f"{d.get('hoja')}:{d.get('fila')}"
+            cmd = self._ind_armar_comando(
+                proveedor, codigo, previa["firma"][2], dolar, elegir, execute=True,
+                confirmar_marca=confirmar_marca,
+            )
+            detalle = f"proveedor {proveedor}, código {codigo}, un solo producto"
+
+            def al_terminar(codigo_salida):
+                invalidar()  # el archivo cambió: hace falta otra vista previa
+                self._al_terminar_ejecucion(
+                    codigo_salida, self.texto_ap, botones, self._ap_restaurar_botones,
+                    "actualizar precio individual", detalle,
+                    texto_listo="Precio actualizado correctamente.",
+                )
+
+            self._ejecutar_comando_async(
+                cmd, self.texto_ap, botones, limpiar_salida=False, on_finish=al_terminar,
+            )
+
+        self._bajar_antes_de_confirmar(
+            self.texto_ap, botones, self._ap_restaurar_botones, invalidar, aplicar
+        )
 
     # ------------------------------------------------------------------
     # Pantalla: asignar dólar
@@ -2900,6 +3237,13 @@ class InterfazGiroVivo:
                                     items = []
                                 self._llenar_tabla_items(tabla, items)
                             continue  # no se muestra el JSON crudo en el cuadro de texto
+                        coincidencia = PATRON_INDIVIDUAL_JSON.search(dato)
+                        if coincidencia:
+                            try:
+                                self.ind_json = json.loads(coincidencia.group(1))
+                            except json.JSONDecodeError:
+                                self.ind_json = None
+                            continue
                         coincidencia = PATRON_RESUMEN_JSON.search(dato)
                         if coincidencia:
                             if tabla is not None and tabla.get("es_panel"):

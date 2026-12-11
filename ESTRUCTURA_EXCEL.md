@@ -18,7 +18,8 @@
 - Repuestos
 - RegistroCambios (hoja de trazabilidad)
 - NoActualizados (hoja de informe que regenera Tipo 1; ver sección propia)
-- **Marcas Actualización Dinámica** (EXCLUIR SIEMPRE — solo la lee el control de capacidad de `verificar_formulas.py`; se modifica solo con autorización expresa)
+- ~~Marcas Actualización Dinámica~~: **eliminada el 10/12/2026** (ver sección propia).
+- ~~Hoja2~~: **eliminada el 10/12/2026**. Tenía 73 filas (Giant y Ryzon), todas copias exactas (CodigoDux, NombreProducto y PrecioConIVA) de filas de las hojas de destino; no era tabla y el programa la trataba como hoja de destino. Se eliminó con `scripts/eliminar_hoja.py`; backup `backup/Lista de Precios Giro Vivo 2026_20261210_211229.xlsx`; fila `Estructura` 3052 en `RegistroCambios`. El libro quedó con 14 hojas.
 
 ## Detalle por hoja
 
@@ -36,7 +37,6 @@ y `Categoria` a continuación (columna K en las 11 hojas; ver más abajo).
 
 - Cada hoja tiene una tabla de Excel que cubre **todas** sus columnas, `ActualizadoSegun` y `Categoria` incluidas: A:K en las 5 hojas de bicicletas y A:J en las demás (ampliadas el 23/11/2026 con `scripts/ampliar_tablas.py`). Así esas columnas se ordenan y filtran junto con sus filas y toman el estilo de encabezado de la tabla. **Regla:** toda columna nueva de una hoja de destino tiene que quedar dentro de su tabla.
 - Nombre de la tabla por hoja: Bicicletas MTB `Table_1`, Ruta `Table_2`, Gravel `Table_3`, Paseo `Table_4`, BMX-Infantiles `Table_5`, Accesorios `Table_6`, Indumentaria `Table_7`, Computadoras `Table_8`, Cuadros `Table_9`, Nutricional `Table_10`, Repuestos `Table_11`.
-- Las fórmulas de `Marcas Actualización Dinámica` usan las tablas solo por nombre de columna (`Table_N[NombreProducto]`, `[Marca]`, `[FechaActualizacion]`), así que ampliarlas hacia la derecha no las afecta.
 - Gravel, Cuadros y Nutricional no tienen botones de filtro en el encabezado (las demás sí). No hay filtros guardados activos desde el 23/11/2026.
 - En Bicicletas MTB el fondo azul de los encabezados lo da el **estilo de la tabla** (las celdas tienen letra blanca sin fondo propio); en las demás hojas lo tiene cada celda. Por eso una columna fuera de la tabla en MTB se ve blanco sobre blanco.
 - `ActualizadoSegun` (columna J): lista desplegable `Manual` / `Dólar` / `Lista proveedor`. Creada una sola vez con `scripts/crear_columna_actualizado.py`.
@@ -81,7 +81,7 @@ Cantidad aproximada de filas con datos por hoja (conteo de filas con al menos un
 - Si la hoja no tiene `Categoria`, se crea en la primera columna libre a la derecha del último encabezado, copiando el formato y el ancho del encabezado vecino. Si ya existe, se usa esa.
 - Si `Categoria` queda fuera de la tabla de la hoja (recién creada o ya existente), el script **amplía la tabla** editando su XML (módulo compartido `scripts/tablas_xml.py`). Si ya está dentro y todas las filas tienen el valor, no cambia nada. No toca filtros guardados.
 - Registro: encabezado nuevo → `Estructura` (Columna = letra); cada valor → `Categoria`; cada tabla ampliada → `Estructura` (Columna = `Tabla <nombre>`, ref anterior → nueva). El conteo exige filas de registro = celdas modificadas + tablas ampliadas.
-- Verificaciones antes de tocar el archivo real: openpyxl (refs, columnas = encabezados, ningún encabezado fuera de la tabla en las hojas procesadas, hojas no procesadas iguales al original, registro), byte a byte (la etapa XML no altera Marcas ni otras partes) y apertura en Excel sin pedido de reparación, con los encabezados nuevos visibles e iguales al anterior.
+- Verificaciones antes de tocar el archivo real: openpyxl (refs, columnas = encabezados, ningún encabezado fuera de la tabla en las hojas procesadas, hojas no procesadas iguales al original, registro), byte a byte (la etapa XML no altera otras partes) y apertura en Excel sin pedido de reparación, con los encabezados nuevos visibles e iguales al anterior.
 
 ### Ampliación de tablas y filtros guardados (`scripts/ampliar_tablas.py`)
 - Amplía cada `Table_N` hasta el último encabezado de su hoja y quita los criterios de filtro guardados, volviendo a mostrar las filas que ocultaban. No agrega ni quita botones de filtro. Edita solo el XML (tablas, atributo `hidden` de esas filas y `RegistroCambios`); el resto del libro se copia byte a byte. La lógica vive en `scripts/tablas_xml.py`.
@@ -95,27 +95,14 @@ Cantidad aproximada de filas con datos por hoja (conteo de filas con al menos un
 - La regenera cada ejecución real de Tipo 1 (`actualizar_precios.py`) con las filas de las marcas del proveedor (línea `marcas:` de su `NOTAS.md`) que no recibieron precio, y su motivo.
 - Encabezados en la **fila 4**: `Hoja`, `Fila`, `CodigoDux`, `NombreProducto`, `CodigoFactura`, `Marca`, `PrecioConIVA`, `FechaActualizacion`, `ActualizadoSegun`, `Motivo`.
 - No se registra en `RegistroCambios` y todos los scripts la excluyen por nombre.
+- La actualización de un solo producto (`actualizar_precio_individual.py`) **no la toca**: un producto actualizado a mano que figure acá sigue figurando hasta la próxima corrida masiva de Tipo 1.
+- En `RegistroCambios`, las filas de la actualización individual tienen `TipoOperacion` = `Precios` y el `Detalle` empieza con `Individual`; `ActualizadoSegun` queda en `Manual`.
 
-### Marcas Actualización Dinámica (EXCLUIR SIEMPRE)
-- Encabezados no siguen el esquema estándar: `Marca`, `Fecha Más Antigua`, `Necesita Actualización`, (columna vacía), `PRODUCTOS DESACTUALIZADOS (más de 30 días) - Lista Dinámica`, y varias columnas adicionales con `ArrayFormula` (fórmulas matriciales) y sub-encabezados (`Producto`, `Marca`, `Fecha Última Actualización`, `Días Sin Actualizar`).
-- `max_row`: 5000 (dimensión A1:M5000 desde el 22/11/2026).
-- 6 fórmulas matriciales de rango fijo (`t="array"`), ampliadas el 22/11/2026 con `scripts/ampliar_marcas.py` y envueltas en `EXPAND(TAKE(…))` para que rellenen con "" en lugar de dar `#N/A`:
-
-  | Celda | Rango | Contenido | Capacidad |
-  |---|---|---|---|
-  | J1 | J1:J5000 | `EXPAND(TAKE(VSTACK(Table_1[NombreProducto],…,Table_11[NombreProducto]),5000),5000,,"")` | 5.000 filas de tablas |
-  | K1 | K1:K5000 | ídem sobre `[Marca]` | 5.000 |
-  | L1 | L1:L5000 | ídem sobre `[FechaActualizacion]` | 5.000 |
-  | M1 | M1:M5000 | `EXPAND(TAKE(MAP(ANCHORARRAY(L1),LAMBDA(…fecha de texto a número…)),5000),5000,,"")` | 5.000 |
-  | A2 | A2:C201 | `EXPAND(TAKE(LET(…marca, fecha más antigua, "Sí"/"No"…),200),200,3,"")` | 200 marcas |
-  | E3 | E3:H3000 | `EXPAND(TAKE(LET(…productos con más de 30 días…),2998),2998,4,"")` | 2.998 productos |
-
-  El orden de las tablas en `VSTACK` es `Table_1` … `Table_11` (Repuestos al final). Las demás celdas de los rangos son celdas de derrame de esas matrices (en el XML, `<f ca="1"/>` o `<f />` según quién guardó el libro).
-- Al guardar con openpyxl se conservan el texto y el rango de las 6 fórmulas; se pierden los valores cacheados y el atributo `ca`, y Excel recalcula al abrir (verificado sin errores).
-- `verificar_formulas.py` controla en cada corrida (solo lectura) que las filas de las tablas, las marcas con fecha y los productos desactualizados no superen el 90 % de la capacidad, y que las 6 fórmulas mantengan `EXPAND(TAKE(`.
-- Otros elementos: formato condicional en `A2:C600` (`$C2="Sí"`) y `E3:H3000` (`$E3<>""`, `$H3>90`); celda combinada `E1:H1`; panel inmovilizado en la fila 2; columnas J:M agrupadas (nivel 1).
-- El autofiltro `A1:C41` (y su nombre definido `_xlnm._FilterDatabase` en `workbook.xml`) está **desactualizado**: no cubre todo el rango A2:C201. Se dejó así a propósito.
-- No se escribe en esta hoja salvo con autorización expresa del usuario para esa tarea, editando solo el XML de la hoja (nunca con openpyxl).
+### Marcas Actualización Dinámica (eliminada el 10/12/2026)
+- Ya no existe en el libro. Se eliminó con `scripts/eliminar_hoja.py` (autorización expresa del usuario, PLAN.md paso 1) porque sus 6 fórmulas matriciales (dos con `TODAY()`, cuatro con `VSTACK` de las 11 tablas en 5.000 filas) se recalculaban con cada edición: editar un precio tardaba ~15,5 s y ahora ~2 ms; abrir el libro, de 16–22 s a 0,25 s; el archivo, de 449 KB a 353 KB.
+- Mostraba las marcas con su fecha más antigua y los productos con más de 30 días sin actualizar. Ninguna otra hoja, tabla, validación ni nombre definido dependía de ella.
+- Backup con la hoja: `backup/Lista de Precios Giro Vivo 2026_20261210_201941.xlsx`. Registro: fila `Estructura` 3051 de `RegistroCambios`.
+- Los scripts mantienen su nombre en las listas de exclusión (para backups anteriores) y no exigen que exista.
 
 ### RegistroCambios (trazabilidad)
 - Encabezados (formato único, 10 columnas): `Fecha`, `TipoOperacion`, `Hoja`, `Fila`, `NombreProducto`, `Marca`, `Columna`, `ValorAnterior`, `ValorNuevo`, `Detalle`

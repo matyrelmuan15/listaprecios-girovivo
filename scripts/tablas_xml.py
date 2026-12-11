@@ -16,7 +16,8 @@ dentro de la tabla de esa hoja.
                           (tablas, filas ocultas y, opcionalmente, filas de
                           RegistroCambios como texto en línea).
   verificar_openpyxl(...) refs, columnas, filtros, valores y registro.
-  verificar_bytes(...)    Marcas y las partes no modificadas, byte a byte.
+  verificar_bytes(...)    Marcas (si existe) y las partes no modificadas,
+                          byte a byte.
   abrir_en_excel(...) +
   evaluar_excel(...)      apertura en Excel sin reparación, tablas, filtros
                           y formato visible de los encabezados.
@@ -322,15 +323,20 @@ def construir(archivo, salida, z, planes, filas_reg, partes, extra=None):
 # 3. Verificaciones
 # --------------------------------------------------------------------------
 def verificar_bytes(z, salida, modificadas, partes):
-    parte_marcas = partes[HOJA_MARCAS]["parte"]
+    # La hoja Marcas puede no existir (se eliminó del libro con
+    # eliminar_hoja.py); en ese caso solo se controlan las demás partes.
+    parte_marcas = partes.get(HOJA_MARCAS, {}).get("parte")
     with zipfile.ZipFile(salida) as zo:
         if sorted(zo.namelist()) != sorted(z.namelist()):
             return False, "el conjunto de partes del .xlsx cambió"
-        marcas_ok = sha(zo.read(parte_marcas)) == sha(z.read(parte_marcas))
+        marcas_ok = (parte_marcas is None
+                     or sha(zo.read(parte_marcas)) == sha(z.read(parte_marcas)))
         alteradas = [n for n in z.namelist()
                      if n not in modificadas and zo.read(n) != z.read(n)]
     ok = marcas_ok and not alteradas
-    return ok, (f"Marcas idéntica byte a byte: {'sí' if marcas_ok else 'NO'} | "
+    marcas_txt = ("no existe en el libro" if parte_marcas is None
+                  else f"idéntica byte a byte: {'sí' if marcas_ok else 'NO'}")
+    return ok, (f"Marcas {marcas_txt} | "
                 f"partes sin tocar alteradas: {alteradas or 'ninguna'} | "
                 f"partes modificadas: {len(modificadas)}")
 
@@ -416,6 +422,17 @@ try {
     try { $validaciones[$ws.Name] = $ws.Cells.SpecialCells(-4174).Address($false, $false) } catch { $validaciones[$ws.Name] = "" }
   }
   $nombres = @(); foreach ($n in $wb.Names) { $nombres += $n.Name }
+  # Orden de hojas y celdas con fórmula en error (total y #REF!, código 0x800A07E7)
+  $hojas = @(); $refs = @{}; $errores = @{}
+  foreach ($ws in $wb.Worksheets) {
+    $hojas += $ws.Name
+    $nref = 0; $nerr = 0
+    try {
+      $rng = $ws.UsedRange.SpecialCells(-4123, 16)
+      foreach ($c in $rng.Cells) { $nerr++; if ($c.Value2 -eq -2146826265) { $nref++ } }
+    } catch {}
+    $refs[$ws.Name] = $nref; $errores[$ws.Name] = $nerr
+  }
   foreach ($ws in $wb.Worksheets) {
     foreach ($lo in $ws.ListObjects) {
       $cols = @(); foreach ($c in $lo.ListColumns) { $cols += $c.Name }
@@ -441,7 +458,8 @@ try {
     }
   }
   $wb.Close($false)
-  $res = @{ ok = $true; tablas = $tablas; validaciones = $validaciones; nombres = $nombres }
+  $res = @{ ok = $true; tablas = $tablas; validaciones = $validaciones; nombres = $nombres;
+            hojas = $hojas; refs = $refs; errores = $errores }
 } catch {
   $res = @{ ok = $false; error = "$_" }
 } finally {

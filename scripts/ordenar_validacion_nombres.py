@@ -243,9 +243,9 @@ def procesar(execute, archivo=ARCHIVO_PATH):
     sha_origen = sha(archivo.read_bytes())
     z = zipfile.ZipFile(archivo)
     partes = mapa_partes(z)
-    for req in (HOJA_MARCAS, registro.HOJA_REGISTRO):
-        if req not in partes:
-            raise Abortar(f"falta la hoja '{req}' en el libro.")
+    # La hoja Marcas ya no es obligatoria: si existe, se controla byte a byte.
+    if registro.HOJA_REGISTRO not in partes:
+        raise Abortar(f"falta la hoja '{registro.HOJA_REGISTRO}' en el libro.")
 
     modo = "EJECUCIÓN" if execute else "DRY-RUN (no se modifica el archivo real)"
     print(f"\n=== Validación ActualizadoSegun y nombres de segmentación | Modo: {modo} ===\n")

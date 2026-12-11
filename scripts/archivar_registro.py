@@ -185,9 +185,9 @@ def vaciar_hoja_registro(xml, fila_estructura):
 def construir_libro(origen, salida, fila_estructura):
     z = zipfile.ZipFile(origen)
     partes = mapa_partes(z)
-    for req in (HOJA_MARCAS, registro.HOJA_REGISTRO):
-        if req not in partes:
-            raise Abortar(f"falta la hoja '{req}' en el libro.")
+    # La hoja Marcas ya no es obligatoria: si existe, se controla byte a byte.
+    if registro.HOJA_REGISTRO not in partes:
+        raise Abortar(f"falta la hoja '{registro.HOJA_REGISTRO}' en el libro.")
     if partes[registro.HOJA_REGISTRO]["tablas"]:
         raise Abortar("RegistroCambios tiene una tabla de Excel; el script no la contempla.")
     p_reg = partes[registro.HOJA_REGISTRO]["parte"]
@@ -218,15 +218,18 @@ def construir_libro(origen, salida, fila_estructura):
             zout.writestr(nuevo, datos)
 
     # Verificación byte a byte
-    parte_marcas = partes[HOJA_MARCAS]["parte"]
+    parte_marcas = partes.get(HOJA_MARCAS, {}).get("parte")  # None si se eliminó
     with zipfile.ZipFile(salida) as zo:
         esperadas = sorted(n for n in z.namelist() if n not in quitar)
         conjunto_ok = sorted(zo.namelist()) == esperadas
-        marcas_ok = sha(zo.read(parte_marcas)) == sha(z.read(parte_marcas))
+        marcas_ok = (parte_marcas is None
+                     or sha(zo.read(parte_marcas)) == sha(z.read(parte_marcas)))
         alteradas = [n for n in esperadas if n not in modificadas and zo.read(n) != z.read(n)]
     z.close()
     ok = conjunto_ok and marcas_ok and not alteradas
-    det = (f"Marcas idéntica byte a byte: {'sí' if marcas_ok else 'NO'} | "
+    marcas_txt = ("no existe en el libro" if parte_marcas is None
+                  else f"idéntica byte a byte: {'sí' if marcas_ok else 'NO'}")
+    det = (f"Marcas {marcas_txt} | "
            f"partes sin tocar alteradas: {alteradas or 'ninguna'} | "
            f"conjunto de partes esperado: {'sí' if conjunto_ok else 'NO'} | "
            f"modificadas: {', '.join(sorted(modificadas))} | quitadas: {', '.join(sorted(quitar)) or 'ninguna'}")

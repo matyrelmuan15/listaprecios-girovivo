@@ -102,10 +102,37 @@ Puntos que el plan tiene que resolver:
 ---
 
 ## PASO 4 — Script de actualización individual (backend)
-Se detalla al terminar el paso 3. Resumen: un script con vista previa y --execute, que reutiliza la lógica de la masiva y registra en RegistroCambios, probado sobre copias del Excel.
+Plan aprobado por Mati el 10/12/2026 (paso 3). No se refactoriza `procesar()` ni se toca `actualizar_precios.py`: script nuevo `scripts/actualizar_precio_individual.py`, vista previa por defecto y `--execute` para escribir.
+
+Reutiliza por import: de `actualizar_precios.py` `parse_notas_params`, `parse_precio`, `apply_formula`, `normalize_code`, `find_header_col`, `backup_archivo`, `ARCHIVO_PATH`; y `actualizado_segun` (`buscar_columna`, `marca_coincide`, `parse_marcas`), `formulas` (`revisar`/`registrar`/`aplicar`), `registro` (`RegistroCorrida`, `validar_encabezados`, `verificar_conteo`), `dolar.parse_dolar`, `ia_revision` (`_pct_variacion`, umbral 40 %).
+
+Argumentos: `proveedor`, `--codigo`, `--precio`, `--dolar` (opcional), `--elegir HOJA:FILA`, `--confirmar-marca`, `--execute`.
+
+Flujo:
+1. Validar antes de abrir el libro: NOTAS.md del proveedor, precio (`parse_precio`; vacío o inválido = error claro) y dólar (`parse_dolar`).
+2. Abrir con openpyxl sin `data_only`, `registro.validar_encabezados`, recorrer todas las hojas dinámicamente (mismas exclusiones que la masiva), columnas por encabezado.
+3. Buscar el código solo en `CodigoFactura`/`CodigoFac`: split por coma + `normalize_code` + igualdad exacta. Las filas sin CodigoFactura quedan fuera.
+4. 0 coincidencias = error, no escribe. 1 = sigue. Varias (aun en marcas distintas) = imprime una línea JSON con hoja, fila, producto, marca y precio actual, y sale; la pantalla pide elegir y vuelve a llamar con `--elegir`. Nunca actualiza varias filas.
+5. Precio nuevo = `apply_formula(parse_precio(precio), params)`; variación % con `_pct_variacion`; aviso de atípico solo informativo.
+6. Marca fuera de `marcas:` del proveedor: aviso en la vista previa y `--confirmar-marca` obligatorio para ejecutar.
+7. Vista previa (no escribe ni hace backup): anterior, nuevo, variación %, avisos de atípico, de marca y de hoja sin DolarReferencia o ActualizadoSegun (se actualiza precio y fecha igual, como la masiva), y una línea JSON de resumen.
+8. `--execute`: detectar Excel abierto (criterio de `eliminar_hoja.archivo_abierto`) y capturar `PermissionError` al guardar ("¿Está abierto en Excel?"), abortando sin escribir. Backup con timestamp; escribir `PrecioConIVA` (float, 2 decimales), `FechaActualizacion` (texto dd/mm/aaaa), `DolarReferencia` si se completó y existe la columna, `ActualizadoSegun` = "Manual" si existe y cambia; reponer fórmulas con `formulas.py`; una fila de `RegistroCambios` por celda (TipoOperacion "Precios", "Individual" en Detalle) y `verificar_conteo`. Salida con código 0.
+9. NoActualizados no se toca (Mati no la usa).
+
+Pruebas (sobre copias en carpeta temporal, nunca el archivo real hasta el paso 6): código único; repetido (lista); inexistente; precio vacío e inválido; con y sin dólar; hoja sin DolarReferencia / sin ActualizadoSegun; marca fuera del proveedor; Excel abierto simulado; conteo de `RegistroCambios`; resto del libro idéntico (byte a byte donde corresponda, valores/fórmulas/tablas/listas con openpyxl); Excel abre sin reparación; `verificar_formulas.py` sin diferencias nuevas; la masiva (vista previa de un proveedor) sigue idéntica.
+ESPERAR APROBACIÓN si algo da distinto de lo esperado.
 
 ## PASO 5 — Recuadro en la pantalla "Actualizar precios"
-Se detalla al terminar el paso 3. Resumen: el recuadro, la vista previa en pantalla, la confirmación y la sincronización con GitHub, sin cambiar la masiva.
+Cambio mínimo en `interfaz.py`: un `ttk.LabelFrame` "Actualizar un solo producto" en `lado_izquierdo`, entre `fila_ap_aplicar` (~línea 886) y `_crear_area_salida` (~891).
+- Campos: Código de factura, Precio de lista, Dólar (propio, separado del de la masiva). Botones "Vista previa" y "Confirmar y aplicar" (deshabilitado hasta tener vista previa válida).
+- Variables propias (`var_ind_codigo`, `var_ind_precio`, `var_ind_dolar`) SIN los traces de la masiva (`_ap_al_cambiar_parametro`), para no invalidar su vista previa. Invalidan la vista previa individual si cambian código, precio, dólar o proveedor (`var_proveedor` solo se lee).
+- Reutiliza `_ap_dolar_validado`, `_bajar_antes_de_preview`, `_bajar_antes_de_confirmar`, `_ejecutar_comando_async`, `_al_terminar_ejecucion` (sube a GitHub con mensaje automático) y el cuadro de salida `texto_ap`.
+- Varias coincidencias: lista (Hoja, Fila, Producto, Marca, Precio actual) para elegir y nueva vista previa con `--elegir`.
+- Confirmación con `messagebox.askyesno` (producto, hoja/fila, anterior a nuevo, aviso de backup; extra si la marca no figura en el proveedor).
+- Bloqueo con `proceso_en_curso`: mientras corre algo, todo deshabilitado.
+- Textos en voseo, por ejemplo: "Código no encontrado en ninguna hoja", "Este código está en N filas: elegí cuál actualizar", "La marca de esta fila no figura en el proveedor elegido: ¿querés continuar igual?", "Cerrá el Excel antes de aplicar".
+
+Pruebas: abrir la interfaz sobre una copia del proyecto; vista previa y aplicación de un producto; comprobar que los botones y paneles de la masiva siguen igual y que su vista previa sigue válida después de usar el recuadro; código inexistente, repetido, precio inválido, dólar inválido, Excel abierto. Compilar `interfaz.py`; dejar los archivos en LF.
 
 ## PASO 6 — Prueba integral y documentación
-Se detalla al terminar el paso 3. Resumen: prueba completa con un producto real sobre una copia, verificar_formulas.py, actualización de CLAUDE.md y ESTRUCTURA_EXCEL.md.
+Prueba completa con un producto real sobre una copia del Excel (precio, fecha, fórmulas, "Manual", filas de `RegistroCambios`, backup), `verificar_formulas.py` sin diferencias, y la masiva intacta. Después, una aplicación real sobre el archivo real solo con aprobación de Mati. Documentar en CLAUDE.md y ESTRUCTURA_EXCEL.md: el script nuevo, el recuadro, "Individual" en Detalle, "Manual" en ActualizadoSegun y que NoActualizados no se toca.

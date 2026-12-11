@@ -309,9 +309,10 @@ def main():
             nuevo.compress_type, nuevo.external_attr = item.compress_type, item.external_attr
             zout.writestr(nuevo, data)
 
-    parte_marcas = partes[HOJA_MARCAS]["parte"]
+    parte_marcas = partes.get(HOJA_MARCAS, {}).get("parte")  # None si se eliminó la hoja
     with zipfile.ZipFile(salida) as zchk:
-        igual = sha(zchk.read(parte_marcas)) == sha(zin.read(parte_marcas))
+        igual = (parte_marcas is None
+                 or sha(zchk.read(parte_marcas)) == sha(zin.read(parte_marcas)))
         sin_tocar = [n for n in zin.namelist() if n not in quitar and n not in modificadas
                      and zchk.read(n) != zin.read(n)]
     if not igual or sin_tocar:

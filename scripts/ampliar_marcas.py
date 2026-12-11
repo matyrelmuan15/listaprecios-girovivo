@@ -50,7 +50,8 @@ def parte_de_hoja(z):
     rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8")
     m = re.search(r'<sheet name="' + re.escape(HOJA) + r'" sheetId="\d+"[^>]*r:id="(rId\d+)"', wbx)
     if not m:
-        raise Abortar("No se encontró la hoja Marcas en workbook.xml")
+        raise Abortar("No se encontró la hoja Marcas en workbook.xml (si se eliminó del "
+                      "libro, este script ya no tiene uso). No se modificó nada.")
     t = re.search(r'<Relationship [^>]*Id="' + m.group(1) + r'"[^>]*Target="([^"]+)"', rels) or \
         re.search(r'<Relationship [^>]*Target="([^"]+)"[^>]*Id="' + m.group(1) + '"', rels)
     return "xl/" + t.group(1).lstrip("/").replace("xl/", "")
