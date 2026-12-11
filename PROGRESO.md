@@ -141,3 +141,8 @@
 
 **Qué no se verificó**
 - No se aplicó nada sobre el Excel real (requiere aprobación de Mati). Interfaz con mouse, subida a GitHub y otra PC.
+
+### Pulido de diseño del recuadro individual — Hecho (10/12/2026)
+**Qué se hizo:** solo `scripts/interfaz.py` (LF). Estilo oscuro propio para el recuadro (`Tarjeta.TLabelframe`), título en negrita, etiquetas secundarias, campos parejos, ayuda más corta que se reacomoda con el ancho, línea de resumen bajo los botones (anterior → nuevo, variación; en ámbar si es atípico; se vacía al cambiar un dato) y Enter en los campos = Vista previa.
+**Qué se verificó:** compila; interfaz real abierta sobre una copia del proyecto con captura de pantalla (fondo oscuro parejo, campos alineados, resumen atípico en ámbar, botón habilitado con vista previa válida).
+**Qué no se verificó:** Enter con el mouse/teclado reales, ayuda con la ventana angosta, vista previa real desde la pantalla tras el cambio, otra PC. El botón deshabilitado sigue con el estilo global (no se tocó para no alterar la masiva).

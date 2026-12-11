@@ -476,6 +476,16 @@ class InterfazGiroVivo:
 
         estilo.configure("TFrame", background=COLOR_FONDO)
         estilo.configure("Tarjeta.TFrame", background=COLOR_TARJETA)
+        # Recuadros con título (p. ej. "Actualizar un solo producto"): sin esto
+        # el tema "clam" los dibuja en gris claro sobre la pantalla oscura.
+        estilo.configure(
+            "Tarjeta.TLabelframe", background=COLOR_FONDO, bordercolor=COLOR_BORDE,
+            lightcolor=COLOR_BORDE, darkcolor=COLOR_BORDE, relief="solid", borderwidth=1,
+        )
+        estilo.configure(
+            "Tarjeta.TLabelframe.Label", background=COLOR_FONDO, foreground=COLOR_TEXTO,
+            font=("Segoe UI", 10, "bold"),
+        )
 
         # Tabla del panel de ítems marcados (Actualizar precios).
         estilo.configure(
@@ -1277,7 +1287,10 @@ class InterfazGiroVivo:
         """Recuadro propio, con variables propias SIN los traces de la
         actualización masiva: usarlo no invalida su vista previa. Solo lee
         el proveedor elegido arriba (var_proveedor)."""
-        recuadro = ttk.LabelFrame(padre, text="Actualizar un solo producto", padding=(10, 6))
+        recuadro = ttk.LabelFrame(
+            padre, text="Actualizar un solo producto", style="Tarjeta.TLabelframe",
+            padding=(12, 8),
+        )
         recuadro.pack(fill="x", pady=(2, 8))
 
         self.var_ind_codigo = tk.StringVar()
@@ -1286,17 +1299,19 @@ class InterfazGiroVivo:
         campos = ttk.Frame(recuadro)
         campos.pack(fill="x")
         for columna, (texto, variable, ancho) in enumerate((
-            ("Código de factura:", self.var_ind_codigo, 16),
-            ("Precio de lista:", self.var_ind_precio, 12),
-            ("Dólar (opcional):", self.var_ind_dolar, 10),
+            ("Código de factura:", self.var_ind_codigo, 18),
+            ("Precio de lista:", self.var_ind_precio, 14),
+            ("Dólar (opcional):", self.var_ind_dolar, 14),
         )):
-            ttk.Label(campos, text=texto).grid(row=0, column=columna, sticky="w", padx=(0, 8))
-            ttk.Entry(campos, textvariable=variable, width=ancho).grid(
-                row=1, column=columna, sticky="w", padx=(0, 8)
+            ttk.Label(campos, text=texto, style="Subtitulo.TLabel").grid(
+                row=0, column=columna, sticky="w", padx=(0, 12), pady=(0, 2)
             )
+            entrada = ttk.Entry(campos, textvariable=variable, width=ancho)
+            entrada.grid(row=1, column=columna, sticky="w", padx=(0, 12))
+            entrada.bind("<Return>", lambda _e: self._ind_enter())
 
         fila = ttk.Frame(recuadro)
-        fila.pack(fill="x", pady=(8, 0))
+        fila.pack(fill="x", pady=(12, 0))
         self.btn_ind_preview = ttk.Button(
             fila, text="Vista previa", style="Normal.TButton",
             command=self._ind_correr_preview,
@@ -1307,12 +1322,19 @@ class InterfazGiroVivo:
             command=self._ind_correr_confirmar, state="disabled",
         )
         self.btn_ind_confirmar.pack(side="left")
-        ttk.Label(
+        # Resumen de la última vista previa válida (vacío si no la hay).
+        self.lbl_ind_resumen = ttk.Label(recuadro, text="", style="Subtitulo.TLabel")
+        self.lbl_ind_resumen.pack(anchor="w", pady=(8, 0))
+        ayuda = ttk.Label(
             recuadro,
-            text=("Usa el proveedor elegido arriba y su fórmula. Se busca solo por código de "
-                  "factura. Cargá el precio de lista como lo pegarías en Hoja1."),
-            style="Subtitulo.TLabel", wraplength=440, justify="left",
-        ).pack(anchor="w", pady=(6, 0))
+            text=("Se busca por código de factura y usa la fórmula del proveedor elegido. "
+                  "Cargá el precio de lista como lo pegarías en Hoja1."),
+            style="Subtitulo.TLabel", wraplength=400, justify="left",
+        )
+        ayuda.pack(anchor="w", fill="x", pady=(6, 0))
+        recuadro.bind(
+            "<Configure>", lambda e: ayuda.configure(wraplength=max(200, e.width - 30))
+        )
 
         # Datos de la última vista previa individual válida y fila elegida
         # (cuando el código está en varias). None = no hay vista previa válida.
@@ -1324,8 +1346,30 @@ class InterfazGiroVivo:
         self.var_ind_dolar.trace_add("write", self._ind_al_cambiar_parametro)
         self.var_ind_codigo.trace_add("write", self._ind_al_cambiar_codigo)
 
+    def _ind_enter(self):
+        """Enter en un campo = Vista previa (si no hay nada corriendo)."""
+        if self.proceso_en_curso or self.sync_en_curso:
+            return
+        self._ind_correr_preview()
+
+    def _ind_mostrar_resumen(self, datos=None):
+        """Línea de resumen bajo los botones; sin datos, la vacía."""
+        if not self._existe(getattr(self, "lbl_ind_resumen", None)):
+            return
+        if not datos:
+            self.lbl_ind_resumen.configure(text="", foreground=COLOR_TEXTO_SECUNDARIO)
+            return
+        pct = datos.get("variacion_pct")
+        texto_pct = f" ({pct:+.1f} %)" if isinstance(pct, (int, float)) else ""
+        aviso = "  ·  variación atípica: revisala" if datos.get("atipico") else ""
+        self.lbl_ind_resumen.configure(
+            text=f"{datos.get('precio_anterior')} → {datos.get('precio_nuevo')}{texto_pct}{aviso}",
+            foreground=COLOR_ALERTA if datos.get("atipico") else COLOR_TEXTO,
+        )
+
     def _ind_al_cambiar_parametro(self, *_):
         self.ind_preview = None
+        self._ind_mostrar_resumen()
         if not (self.proceso_en_curso or self.sync_en_curso):
             self._ind_actualizar_botones()
 
@@ -1416,6 +1460,7 @@ class InterfazGiroVivo:
         estado = datos.get("estado") if isinstance(datos, dict) else None
         if codigo == 0 and vigente and estado == "listo":
             self.ind_preview = {"firma": firma, "datos": datos}
+            self._ind_mostrar_resumen(datos)
         elif codigo == 0 and vigente and estado == "varias":
             elegida = DialogoElegirFila.preguntar(
                 self.root, datos.get("codigo", firma[1]), datos.get("coincidencias") or [],
