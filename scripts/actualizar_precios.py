@@ -934,7 +934,12 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
             print(f"  - [{hoja}] fila {fila}: Excel '{en_excel}' <-> Hoja1 '{en_hoja1}'")
         if len(por_mayusculas) > 50:
             print(f"  ... y {len(por_mayusculas) - 50} más.")
-        conflictos = {k: v for k, v in variantes_excel.items() if len(v) > 1}
+        # Conflicto = variantes distintas en FILAS distintas (dos códigos que
+        # difieren solo así en la misma fila apuntan al mismo producto).
+        conflictos = {
+            k: v for k, v in variantes_excel.items()
+            if len(v) > 1 and len({ub for ubic in v.values() for ub in ubic}) > 1
+        }
         print(
             f"AVISO: códigos del Excel que difieren solo en {que.replace(' ni ', '/')} "
             f"(con esta opción se tratan como el mismo código): {len(conflictos)}"
