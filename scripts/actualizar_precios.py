@@ -202,12 +202,30 @@ def leer_ignorar_mayusculas(params):
     return params.pop("ignorar_mayusculas", "").strip().casefold() in ("si", "sí")
 
 
-def clave_codigo(value, ignorar_mayusculas=False):
-    """Clave con la que se COMPARAN códigos. Con la opción apagada es
-    exactamente normalize_code (igualdad exacta); con la opción activa además
-    no distingue mayúsculas de minúsculas. Solo sirve para comparar: no se
+def leer_ignorar_espacios(params):
+    """Lee (y saca de params) la opción por proveedor `ignorar_espacios`.
+    Apagada por defecto: solo "si" / "sí" la activa. Se saca de params para no
+    mezclarla con la fórmula de precio ni con el Detalle del registro."""
+    return params.pop("ignorar_espacios", "").strip().casefold() in ("si", "sí")
+
+
+def leer_limpiar_espacios(params, ignorar_espacios):
+    """Lee (y saca de params) la opción vieja `limpiar_espacios_codigo`, que
+    reescribe Hoja1. Quedó inactiva: si el proveedor tiene `ignorar_espacios`,
+    se ignora (la comparación ya no distingue espacios y Hoja1 no se toca)."""
+    activa = params.pop("limpiar_espacios_codigo", "").strip().casefold() in ("si", "sí")
+    return activa and not ignorar_espacios
+
+
+def clave_codigo(value, ignorar_mayusculas=False, ignorar_espacios=False):
+    """Clave con la que se COMPARAN códigos. Con las opciones apagadas es
+    exactamente normalize_code (igualdad exacta); `ignorar_mayusculas` además
+    no distingue mayúsculas de minúsculas e `ignorar_espacios` quita todos los
+    espacios (bordes, medio y no separables). Solo sirve para comparar: no se
     escribe en ninguna celda."""
     norm = normalize_code(value)
+    if ignorar_espacios:
+        norm = re.sub(r"\s", "", norm)
     return norm.casefold() if ignorar_mayusculas else norm
 
 
@@ -346,13 +364,13 @@ def apply_formula(precio: float, params: dict) -> float:
     return round(resultado, 2)
 
 
-def clave_item(hoja, fila, codigo, ignorar_mayusculas=False):
+def clave_item(hoja, fila, codigo, ignorar_mayusculas=False, ignorar_espacios=False):
     """Clave hoja + fila + código con que se identifica un ítem marcado (la
     misma terna que muestra el panel de la interfaz)."""
-    return (str(hoja), int(fila), clave_codigo(codigo, ignorar_mayusculas))
+    return (str(hoja), int(fila), clave_codigo(codigo, ignorar_mayusculas, ignorar_espacios))
 
 
-def cargar_omitidos(ruta, ignorar_mayusculas=False):
+def cargar_omitidos(ruta, ignorar_mayusculas=False, ignorar_espacios=False):
     """Lee la lista de ítems a omitir (JSON: lista de dicts con hoja, fila y
     codigo, tal como la emite imprimir_items_marcados_json). Devuelve un set de
     claves. Lanza ValueError si el archivo no se puede leer, está vacío o
@@ -368,7 +386,8 @@ def cargar_omitidos(ruta, ignorar_mayusculas=False):
         try:
             if item.get("fila") is None or isinstance(item.get("fila"), bool):
                 raise ValueError
-            claves.add(clave_item(item["hoja"], item["fila"], item["codigo"], ignorar_mayusculas))
+            claves.add(clave_item(item["hoja"], item["fila"], item["codigo"],
+                                    ignorar_mayusculas, ignorar_espacios))
         except (AttributeError, KeyError, TypeError, ValueError):
             raise ValueError(f"ítem inválido en la lista de atípicos a omitir: {item!r}")
     return claves
@@ -401,14 +420,17 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
     params = parse_notas_params(notas_path)
     # Reglas opcionales por proveedor: no son parte de la fórmula de precio,
     # así que se sacan de params para no alterar el texto de la fórmula.
-    limpiar_espacios = params.pop("limpiar_espacios_codigo", "").strip().casefold() in ("si", "sí")
-    # Comparación de códigos sin distinguir mayúsculas (apagada por defecto).
+    # Comparación de códigos sin distinguir mayúsculas ni espacios (apagadas
+    # por defecto). `limpiar_espacios_codigo` (reescribe Hoja1) queda inactiva
+    # si el proveedor tiene `ignorar_espacios`.
     ignorar_may = leer_ignorar_mayusculas(params)
+    ignorar_esp = leer_ignorar_espacios(params)
+    limpiar_espacios = leer_limpiar_espacios(params, ignorar_esp)
 
     omitir_claves = None
     if omitir is not None:
         try:
-            omitir_claves = cargar_omitidos(omitir, ignorar_may)
+            omitir_claves = cargar_omitidos(omitir, ignorar_may, ignorar_esp)
         except ValueError as e:
             print(f"ERROR: {e} No se abrió ni modificó el archivo.")
             sys.exit(1)
@@ -467,7 +489,7 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
             if limpio is not None:
                 limpiezas_codigo.append((celda_codigo, valor_codigo, limpio))
                 valor_codigo = limpio
-        norm = clave_codigo(valor_codigo, ignorar_may)
+        norm = clave_codigo(valor_codigo, ignorar_may, ignorar_esp)
         if norm == "":
             continue
         codigo_mostrar.setdefault(norm, normalize_code(valor_codigo))
@@ -516,6 +538,8 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
         detalle_corrida += " | Limpieza de espacios en códigos de Hoja1"
     if ignorar_may:
         detalle_corrida += " | Comparación de códigos sin distinguir mayúsculas"
+    if ignorar_esp:
+        detalle_corrida += " | Comparación de códigos sin distinguir espacios"
     if omitir_claves is not None:
         detalle_corrida += f" | Solo sin atípicos: {len(omitir_claves)} omitidos"
     corrida = registro.RegistroCorrida(registro.TIPO_PRECIOS, detalle_corrida)
@@ -574,10 +598,10 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
             if celda_codfac.value is not None:
                 elementos_excel = [normalize_code(e) for e in str(celda_codfac.value).split(",")]
                 elementos_excel = [e for e in elementos_excel if e]
-            elementos = [clave_codigo(e, ignorar_may) for e in elementos_excel]
-            if ignorar_may:
+            elementos = [clave_codigo(e, ignorar_may, ignorar_esp) for e in elementos_excel]
+            if ignorar_may or ignorar_esp:
                 for e in elementos_excel:
-                    variantes_excel.setdefault(e.casefold(), {}).setdefault(e, []).append(
+                    variantes_excel.setdefault(clave_codigo(e, ignorar_may, ignorar_esp), {}).setdefault(e, []).append(
                         (sheet_name, celda_codfac.row)
                     )
 
@@ -610,7 +634,7 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
                     })
                 continue
 
-            if ignorar_may and elementos_excel[idx_match] != codigo_mostrar[match]:
+            if (ignorar_may or ignorar_esp) and elementos_excel[idx_match] != codigo_mostrar[match]:
                 por_mayusculas.append((sheet_name, celda_codfac.row,
                                        elementos_excel[idx_match], codigo_mostrar[match]))
             precio_original = codigos_hoja1[match]
@@ -640,7 +664,7 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
             # de marcados de esta corrida sea la misma que la de la vista
             # previa), pero no recibe ningún cambio ni genera registro.
             if omitir_claves is not None and clave_item(
-                    sheet_name, fila_num, match, ignorar_may) in omitir_claves:
+                    sheet_name, fila_num, match, ignorar_may, ignorar_esp) in omitir_claves:
                 omitidos.append({
                     "hoja": sheet_name, "fila": fila_num, "codigo": codigo_mostrar[match],
                     "producto": nombre_valor, "precio": valor_anterior_precio,
@@ -743,7 +767,7 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
     # (los cambios hechos hasta acá solo están en memoria).
     if omitir_claves is not None:
         marcados_ahora = {
-            clave_item(it["hoja"], it["fila"], it["codigo"], ignorar_may)
+            clave_item(it["hoja"], it["fila"], it["codigo"], ignorar_may, ignorar_esp)
             for it in obtener_items_marcados(cambios_precio)
         }
         if marcados_ahora != omitir_claves:
@@ -897,16 +921,22 @@ def procesar(proveedor: str, execute: bool, dolar=None, omitir=None):
         montos = ", ".join(_monto_texto(v) for v in valores)
         print(f"  - Código '{codigo_mostrar[norm]}': montos {montos} -> elegido {_monto_texto(elegido)}")
 
-    if ignorar_may:
-        print("\n=== COMPARACIÓN SIN DISTINGUIR MAYÚSCULAS (opción 'ignorar_mayusculas' de este proveedor) ===")
-        print(f"Filas que coinciden solo por mayúsculas/minúsculas: {len(por_mayusculas)}")
+    if ignorar_may or ignorar_esp:
+        que = " ni ".join(
+            t for t, on in (("mayúsculas", ignorar_may), ("espacios", ignorar_esp)) if on
+        )
+        opciones = " y ".join(
+            t for t, on in (("ignorar_mayusculas", ignorar_may), ("ignorar_espacios", ignorar_esp)) if on
+        )
+        print(f"\n=== COMPARACIÓN SIN DISTINGUIR {que.upper()} (opción '{opciones}' de este proveedor) ===")
+        print(f"Filas que coinciden solo por {que.replace(' ni ', '/')} (código distinto en Excel y en Hoja1): {len(por_mayusculas)}")
         for hoja, fila, en_excel, en_hoja1 in por_mayusculas[:50]:
             print(f"  - [{hoja}] fila {fila}: Excel '{en_excel}' <-> Hoja1 '{en_hoja1}'")
         if len(por_mayusculas) > 50:
             print(f"  ... y {len(por_mayusculas) - 50} más.")
         conflictos = {k: v for k, v in variantes_excel.items() if len(v) > 1}
         print(
-            "AVISO: códigos del Excel que difieren solo en mayúsculas/minúsculas "
+            f"AVISO: códigos del Excel que difieren solo en {que.replace(' ni ', '/')} "
             f"(con esta opción se tratan como el mismo código): {len(conflictos)}"
         )
         for k in sorted(conflictos)[:30]:
