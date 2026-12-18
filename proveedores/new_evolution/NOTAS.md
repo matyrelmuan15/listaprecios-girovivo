@@ -11,6 +11,8 @@ Ejemplo: Precio en Hoja1 = 1000 → 1000 * 1.23 = 1230.00 → 1230.00 * 1.21 = 1
 - Ejecución real: escribe en Hoja1 los códigos limpios como texto y registra cada celda modificada en `RegistroCambios` (Hoja `Hoja1`, Columna `Codigo`), una fila por celda.
 - Los valores numéricos o sin espacios no se tocan. Las celdas que solo tienen espacios tampoco.
 
+- **Comparación sin distinguir mayúsculas** (`ignorar_mayusculas: si`): `GranaSeal`, `GRANASEAL` y `granaseal` se consideran el mismo código (en la masiva y en la actualización individual). Los códigos guardados en el Excel no se modifican. Si un código aparece repetido en Hoja1 con distinta capitalización, rige el monto más alto. El dry-run lista las filas que coinciden solo por capitalización y avisa si el Excel tiene códigos que difieren solo por mayúsculas.
+
 Además, aplica el flujo estándar de Tipo 1:
 - Match exacto de cada código individual de `Codigo` (Hoja1) contra los elementos de `CodigoFactura` en todas las hojas (excepto `Marcas Actualización Dinámica`).
 - Escribe `PrecioConIVA` (valor fijo, 2 decimales) y `FechaActualizacion` (texto `dd/mm/aaaa`) en la fila donde se halló el código.
@@ -21,4 +23,5 @@ Además, aplica el flujo estándar de Tipo 1:
 tipo: porcentaje_compuesto
 pasos: 0.23, 0.21
 limpiar_espacios_codigo: si
+ignorar_mayusculas: si
 marcas: NEW EVOLUTION
