@@ -6,12 +6,9 @@ PrecioConIVA = Precio (Hoja1) + 23% + 21% (compuesto, aplicado en cadena, no equ
 Ejemplo: Precio en Hoja1 = 1000 → 1000 * 1.23 = 1230.00 → 1230.00 * 1.21 = 1488.30
 
 ## Reglas específicas de este proveedor
-**Limpieza de espacios en códigos** (`limpiar_espacios_codigo: si`): antes del matching, se eliminan todos los espacios de cada código de la columna `Codigo` de Hoja1 (extremos, del medio y no separables `\xa0`). Las comas se conservan, así que los códigos múltiples se siguen separando por coma.
-- Dry-run: no escribe nada, pero el matching ya usa los códigos limpios y el resumen muestra cuántos códigos tenían espacios, con ejemplos (antes → después).
-- Ejecución real: escribe en Hoja1 los códigos limpios como texto y registra cada celda modificada en `RegistroCambios` (Hoja `Hoja1`, Columna `Codigo`), una fila por celda.
-- Los valores numéricos o sin espacios no se tocan. Las celdas que solo tienen espacios tampoco.
-
 - **Comparación sin distinguir mayúsculas** (`ignorar_mayusculas: si`): `GranaSeal`, `GRANASEAL` y `granaseal` se consideran el mismo código (en la masiva y en la actualización individual). Los códigos guardados en el Excel no se modifican. Si un código aparece repetido en Hoja1 con distinta capitalización, rige el monto más alto. El dry-run lista las filas que coinciden solo por capitalización y avisa si el Excel tiene códigos que difieren solo por mayúsculas.
+- **Comparación sin distinguir espacios** (`ignorar_espacios: si`): se quitan todos los espacios (bordes, del medio y no separables) del código de Hoja1 y del código del Excel, solo para comparar: `GRANA SEAL`, `GRANASEAL` y ` GranaSeal ` son el mismo código. Los códigos guardados en el Excel y los de Hoja1 no se modifican. Si un código aparece repetido en Hoja1 con y sin espacios, rige el monto más alto. Los códigos sin encontrar se muestran como vienen en Hoja1. El dry-run lista las filas que coinciden solo por espacios o mayúsculas y avisa si el Excel tiene, en filas distintas, códigos que difieren solo por eso. Aplica a la masiva, a `--omitir-atipicos` y a la actualización individual.
+- Desde el 18/12/2026 ya no se usa `limpiar_espacios_codigo` (reescribía los códigos de Hoja1 y no miraba los del Excel); lo reemplaza `ignorar_espacios`, que solo compara.
 
 Además, aplica el flujo estándar de Tipo 1:
 - Match exacto de cada código individual de `Codigo` (Hoja1) contra los elementos de `CodigoFactura` en todas las hojas (excepto `Marcas Actualización Dinámica`).
@@ -22,6 +19,6 @@ Además, aplica el flujo estándar de Tipo 1:
 ## Parámetros para el script (uso interno — no modificar el formato de esta sección)
 tipo: porcentaje_compuesto
 pasos: 0.23, 0.21
-limpiar_espacios_codigo: si
 ignorar_mayusculas: si
+ignorar_espacios: si
 marcas: NEW EVOLUTION
