@@ -62,6 +62,8 @@ from actualizar_precios import (
     apply_formula,
     backup_archivo,
     find_header_col,
+    clave_codigo,
+    leer_ignorar_mayusculas,
     normalize_code,
     parse_notas_params,
     parse_precio,
@@ -110,10 +112,12 @@ def parsear_elegir(texto):
         )
 
 
-def buscar_coincidencias(wb, codigo_norm):
+def buscar_coincidencias(wb, codigo_norm, ignorar_mayusculas=False):
     """Recorre todas las hojas de destino y devuelve las filas cuyo
-    CodigoFactura contiene el código (igualdad exacta normalizada)."""
+    CodigoFactura contiene el código (igualdad exacta normalizada; sin
+    distinguir mayúsculas solo si el proveedor tiene esa opción)."""
     coincidencias = []
+    buscado = clave_codigo(codigo_norm, ignorar_mayusculas)
     for sheet_name in wb.sheetnames:
         if sheet_name in (HOJA_ENTRADA, HOJA_EXCLUIDA, HOJA_REGISTRO) + HOJAS_INFORME:
             continue
@@ -132,8 +136,8 @@ def buscar_coincidencias(wb, codigo_norm):
             celda_codfac = row[col_codfac - 1]
             if celda_codfac.value is None:
                 continue
-            elementos = [normalize_code(e) for e in str(celda_codfac.value).split(",")]
-            if codigo_norm not in [e for e in elementos if e]:
+            elementos = [clave_codigo(e, ignorar_mayusculas) for e in str(celda_codfac.value).split(",")]
+            if buscado not in [e for e in elementos if e]:
                 continue
             coincidencias.append({
                 "hoja": sheet_name,
@@ -165,6 +169,7 @@ def procesar(proveedor, codigo, precio, dolar=None, elegir=None,
     except (FileNotFoundError, ValueError) as e:
         raise ErrorIndividual(str(e))
     limpiar_espacios = params.pop("limpiar_espacios_codigo", "").strip().casefold() in ("si", "sí")
+    ignorar_may = leer_ignorar_mayusculas(params)
     marcas_texto = params.pop("marcas", "").strip()
     marcas_prov = act.parse_marcas(marcas_texto)
 
@@ -211,7 +216,7 @@ def procesar(proveedor, codigo, precio, dolar=None, elegir=None,
         raise ErrorIndividual(str(e))
 
     # ---- 3 y 4. Búsqueda por CodigoFactura ----
-    coincidencias = buscar_coincidencias(wb, codigo_norm)
+    coincidencias = buscar_coincidencias(wb, codigo_norm, ignorar_may)
     if not coincidencias:
         raise ErrorIndividual(
             f"Código no encontrado en ninguna hoja (se busca solo en CodigoFactura): {codigo_norm}"
@@ -279,6 +284,8 @@ def procesar(proveedor, codigo, precio, dolar=None, elegir=None,
     )
     if dolar is not None:
         detalle += f" | Dólar: {dolar}"
+    if ignorar_may:
+        detalle += " | Comparación de códigos sin distinguir mayúsculas"
     if marca_fuera:
         detalle += " | Marca fuera del proveedor (confirmada)"
     corrida = registro.RegistroCorrida(registro.TIPO_PRECIOS, detalle)
